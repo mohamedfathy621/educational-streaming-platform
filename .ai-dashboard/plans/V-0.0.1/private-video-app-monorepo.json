@@ -1,0 +1,105 @@
+{
+  "title": "Private video app monorepo",
+  "created": 1797284497085,
+  "allBenchmarks": true,
+  "benchmarks": [
+    {
+      "id": "b-2bcd9e12",
+      "title": "Monorepo structure in place",
+      "metrics": [
+        "The repository contains four packages: user-app, admin-app, a shared api package, and worker",
+        "user-app and admin-app are separate Expo (React Native) projects that both import their API calls from the shared api package",
+        "Values that must come from the owner (Drive folder ID, service-account key, Worker URL, HMAC secret, admin email) are placeholders in config or env files, not real values"
+      ]
+    },
+    {
+      "id": "b-854fd093",
+      "title": "D1 database schema",
+      "metrics": [
+        "D1 migrations create tables for users (with email, role, disabled status), login codes, devices, and videos",
+        "Running the migrations against a local D1 instance succeeds without errors",
+        "Login codes are stored only as hashes; no plaintext code column exists"
+      ]
+    },
+    {
+      "id": "b-36e52a62",
+      "title": "Login with email, code and device binding",
+      "metrics": [
+        "POST login with a valid email + code + device id on an account with no bound device binds that device and returns a signed token",
+        "Logging in to the same account from a different device id is rejected (one device per account)",
+        "A wrong code, unknown email, or disabled user is rejected and no token is issued"
+      ]
+    },
+    {
+      "id": "b-e0ea60a5",
+      "title": "Admin endpoints protected by role",
+      "metrics": [
+        "The Worker exposes endpoints to create user, list users, reset device, disable user, issue new code, and add video",
+        "Each admin endpoint returns 401/403 when called with a missing token or a token for a user whose role is not 'admin'",
+        "Create user and new code return the plaintext code once in the response and store only its hash in D1",
+        "Reset device clears the bound device so the user's next login binds a new device"
+      ]
+    },
+    {
+      "id": "b-426bae6b",
+      "title": "Admin app works without hardcoded secrets",
+      "metrics": [
+        "The admin app logs in through the same email + code + device flow as users",
+        "The admin app has screens to create users (showing the generated code), list users, reset device, disable user, issue a new code, and add a video",
+        "Searching the admin app source finds no hardcoded admin passwords, API keys, or service-account credentials"
+      ]
+    },
+    {
+      "id": "b-cb7e5798",
+      "title": "User app lists and plays videos",
+      "metrics": [
+        "After login, the user app shows the video list returned by the Worker",
+        "Pressing play streams the video from the Worker's stream endpoint, not directly from a Drive URL",
+        "Seeking in the player works because the stream endpoint returns 206 Partial Content responses for Range requests"
+      ]
+    },
+    {
+      "id": "b-b1949123",
+      "title": "Video proxy from private Drive",
+      "metrics": [
+        "The Worker gets Google access tokens with a service-account key that is kept only in Worker secrets and never appears in either app",
+        "The stream endpoint forwards the Range header to Google Drive and passes the returned bytes through",
+        "The Drive folder stays private; files cannot be opened without going through the Worker"
+      ]
+    },
+    {
+      "id": "b-616ff71f",
+      "title": "Stream endpoint without database reads",
+      "metrics": [
+        "The stream endpoint authorizes requests by verifying an HMAC-signed token that includes the user and device, and does no D1 query per request",
+        "A stream request with a missing, tampered, expired, or wrong-device token is rejected with 401/403"
+      ]
+    },
+    {
+      "id": "b-ae66bbee",
+      "title": "Caching and rate limiting",
+      "metrics": [
+        "The Google access token is cached and reused until it expires instead of being fetched on every request",
+        "The video list is cached so repeated list requests do not query D1 or Drive each time",
+        "Stream requests over a set per-user limit return 429"
+      ]
+    },
+    {
+      "id": "b-39fc0fb0",
+      "title": "Content protection in the user app",
+      "metrics": [
+        "FLAG_SECURE is turned on in the Android user app, so screenshots and screen recordings show a black or blocked screen",
+        "The user app has no download or save option for videos"
+      ]
+    },
+    {
+      "id": "b-2f1d1ff4",
+      "title": "Installable user APK",
+      "metrics": [
+        "An Android APK of the user app can be built and installs on a device",
+        "The installed APK connects to the Worker URL set in config and completes login and playback"
+      ]
+    }
+  ],
+  "tests": []
+}

@@ -1,0 +1,233 @@
+{
+  "currentVersion": "V-0.0.1",
+  "versions": {
+    "V-0.0.1": {
+      "done": false,
+      "benchmarks": [
+        {
+          "id": "b-2bcd9e12",
+          "title": "Monorepo structure in place",
+          "metrics": [
+            {
+              "text": "The repository contains four packages: user-app, admin-app, a shared api package, and worker",
+              "met": false
+            },
+            {
+              "text": "user-app and admin-app are separate Expo (React Native) projects that both import their API calls from the shared api package",
+              "met": false
+            },
+            {
+              "text": "Values that must come from the owner (Drive folder ID, service-account key, Worker URL, HMAC secret, admin email) are placeholders in config or env files, not real values",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-854fd093",
+          "title": "D1 database schema",
+          "metrics": [
+            {
+              "text": "D1 migrations create tables for users (with email, role, disabled status), login codes, devices, and videos",
+              "met": false
+            },
+            {
+              "text": "Running the migrations against a local D1 instance succeeds without errors",
+              "met": false
+            },
+            {
+              "text": "Login codes are stored only as hashes; no plaintext code column exists",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-36e52a62",
+          "title": "Login with email, code and device binding",
+          "metrics": [
+            {
+              "text": "POST login with a valid email + code + device id on an account with no bound device binds that device and returns a signed token",
+              "met": false
+            },
+            {
+              "text": "Logging in to the same account from a different device id is rejected (one device per account)",
+              "met": false
+            },
+            {
+              "text": "A wrong code, unknown email, or disabled user is rejected and no token is issued",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-e0ea60a5",
+          "title": "Admin endpoints protected by role",
+          "metrics": [
+            {
+              "text": "The Worker exposes endpoints to create user, list users, reset device, disable user, issue new code, and add video",
+              "met": false
+            },
+            {
+              "text": "Each admin endpoint returns 401/403 when called with a missing token or a token for a user whose role is not 'admin'",
+              "met": false
+            },
+            {
+              "text": "Create user and new code return the plaintext code once in the response and store only its hash in D1",
+              "met": false
+            },
+            {
+              "text": "Reset device clears the bound device so the user's next login binds a new device",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-426bae6b",
+          "title": "Admin app works without hardcoded secrets",
+          "metrics": [
+            {
+              "text": "The admin app logs in through the same email + code + device flow as users",
+              "met": false
+            },
+            {
+              "text": "The admin app has screens to create users (showing the generated code), list users, reset device, disable user, issue a new code, and add a video",
+              "met": false
+            },
+            {
+              "text": "Searching the admin app source finds no hardcoded admin passwords, API keys, or service-account credentials",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-cb7e5798",
+          "title": "User app lists and plays videos",
+          "metrics": [
+            {
+              "text": "After login, the user app shows the video list returned by the Worker",
+              "met": false
+            },
+            {
+              "text": "Pressing play streams the video from the Worker's stream endpoint, not directly from a Drive URL",
+              "met": false
+            },
+            {
+              "text": "Seeking in the player works because the stream endpoint returns 206 Partial Content responses for Range requests",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-b1949123",
+          "title": "Video proxy from private Drive",
+          "metrics": [
+            {
+              "text": "The Worker gets Google access tokens with a service-account key that is kept only in Worker secrets and never appears in either app",
+              "met": false
+            },
+            {
+              "text": "The stream endpoint forwards the Range header to Google Drive and passes the returned bytes through",
+              "met": false
+            },
+            {
+              "text": "The Drive folder stays private; files cannot be opened without going through the Worker",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-616ff71f",
+          "title": "Stream endpoint without database reads",
+          "metrics": [
+            {
+              "text": "The stream endpoint authorizes requests by verifying an HMAC-signed token that includes the user and device, and does no D1 query per request",
+              "met": false
+            },
+            {
+              "text": "A stream request with a missing, tampered, expired, or wrong-device token is rejected with 401/403",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-ae66bbee",
+          "title": "Caching and rate limiting",
+          "metrics": [
+            {
+              "text": "The Google access token is cached and reused until it expires instead of being fetched on every request",
+              "met": false
+            },
+            {
+              "text": "The video list is cached so repeated list requests do not query D1 or Drive each time",
+              "met": false
+            },
+            {
+              "text": "Stream requests over a set per-user limit return 429",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-39fc0fb0",
+          "title": "Content protection in the user app",
+          "metrics": [
+            {
+              "text": "FLAG_SECURE is turned on in the Android user app, so screenshots and screen recordings show a black or blocked screen",
+              "met": false
+            },
+            {
+              "text": "The user app has no download or save option for videos",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        },
+        {
+          "id": "b-2f1d1ff4",
+          "title": "Installable user APK",
+          "metrics": [
+            {
+              "text": "An Android APK of the user app can be built and installs on a device",
+              "met": false
+            },
+            {
+              "text": "The installed APK connects to the Worker URL set in config and completes login and playback",
+              "met": false
+            }
+          ],
+          "done": false,
+          "reviewed": false,
+          "merged": false
+        }
+      ]
+    }
+  }
+}
