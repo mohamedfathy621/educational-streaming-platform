@@ -1,0 +1,17 @@
+{
+  "name": "streaming-app",
+  "version": "0.0.1",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "admin:start": "npm run start -w admin-app",
+    "admin:android": "npm run android -w admin-app",
+    "admin:apk": "npm run apk -w admin-app",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

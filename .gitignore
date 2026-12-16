@@ -1,0 +1,16 @@
+node_modules/
+.expo/
+dist/
+
+# secrets and local config
+.env
+.env.local
+.env.*.local
+.dev.vars
+*.keystore
+*.jks
+
+# logs / OS
+*.log
+.DS_Store
+Thumbs.db
