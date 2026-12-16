@@ -34,6 +34,14 @@ async function call(method, email, { key = KEY, target = worker } = {}) {
   return { status: response.status, body: await response.json() };
 }
 
+async function post(path, body) {
+  const response = await worker.fetch(path, { method: 'POST', body: JSON.stringify(body) });
+  return { status: response.status, body: await response.json() };
+}
+
+const login = (body) => post('/login', body);
+const logout = (body) => post('/logout', body);
+
 before(async () => {
   execSync(`npx wrangler d1 migrations apply DB --local --persist-to "${dir}"`, {
     env: { ...process.env, CI: '1' },
@@ -81,6 +89,77 @@ test('rejects a wrong key on every operation', async () => {
   for (const method of ['POST', 'GET', 'DELETE']) {
     assert.equal((await call(method, EMAIL, { key: 'wrong' })).status, 401);
   }
+});
+
+test('login links the account to the first phone only', async () => {
+  const email = 'viewer@example.com';
+  const { code } = (await call('POST', email)).body.user;
+  const phoneA = 'aaaaaaaaaaaaaaaa';
+  const phoneB = 'bbbbbbbbbbbbbbbb';
+
+  // Failed attempts must not link a phone.
+  assert.equal((await login({ email, code: 'WRONGCODE', deviceId: phoneB })).status, 401);
+
+  const first = await login({
+    email: ' Viewer@Example.com',
+    code: ` ${code.toLowerCase()} `,
+    deviceId: phoneA,
+  });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body, { user: { email } });
+
+  assert.equal((await login({ email, code, deviceId: phoneA })).status, 200);
+  assert.equal((await login({ email, code, deviceId: phoneB })).status, 403);
+  assert.equal((await login({ email, code, deviceId: phoneA })).status, 200);
+
+  // Deleting and registering again frees the account for a new phone.
+  await call('DELETE', email);
+  assert.equal((await login({ email, code, deviceId: phoneA })).status, 401);
+  const renewed = (await call('POST', email)).body.user;
+  assert.equal((await login({ email, code: renewed.code, deviceId: phoneB })).status, 200);
+});
+
+test('logout frees the account for another phone with the same code', async () => {
+  const email = 'mover@example.com';
+  const { code } = (await call('POST', email)).body.user;
+  const phoneA = 'aaaaaaaaaaaaaaaa';
+  const phoneB = 'bbbbbbbbbbbbbbbb';
+  assert.equal((await login({ email, code, deviceId: phoneA })).status, 200);
+
+  // Neither another phone nor a wrong code can unlink phone A.
+  await logout({ email, code, deviceId: phoneB });
+  await logout({ email, code: 'WRONGCODE', deviceId: phoneA });
+  assert.equal((await login({ email, code, deviceId: phoneB })).status, 403);
+
+  assert.equal((await logout({ email, code, deviceId: phoneA })).status, 200);
+  assert.equal((await login({ email, code, deviceId: phoneB })).status, 200);
+  assert.equal((await login({ email, code, deviceId: phoneA })).status, 403);
+});
+
+test('logout succeeds for a deleted user, so the app is never stuck', async () => {
+  const gone = { email: 'gone@example.com', code: 'ABCDEFGH', deviceId: 'aaaaaaaaaaaaaaaa' };
+  assert.equal((await logout(gone)).status, 200);
+  assert.equal((await logout(null)).status, 400);
+});
+
+test('simultaneous first logins link only one phone', async () => {
+  const email = 'race@example.com';
+  const { code } = (await call('POST', email)).body.user;
+  const results = await Promise.all(
+    ['1', '2', '3', '4'].map((n) => login({ email, code, deviceId: n.repeat(16) })),
+  );
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 403, 403, 403]);
+});
+
+test('login rejects unknown emails and incomplete requests', async () => {
+  const deviceId = 'aaaaaaaaaaaaaaaa';
+  const unknown = await login({ email: 'nobody@example.com', code: 'ABCDEFGH', deviceId });
+  assert.equal(unknown.status, 401);
+  assert.equal(unknown.body.error, 'Wrong email or code');
+  assert.equal((await login({ email: 'bad', code: 'ABCDEFGH', deviceId })).status, 400);
+  assert.equal((await login({ email: EMAIL, code: '', deviceId })).status, 400);
+  assert.equal((await login({ email: EMAIL, code: 'ABCDEFGH' })).status, 400);
+  assert.equal((await login(null)).status, 400);
 });
 
 test('stays locked while the key is still the placeholder', async () => {

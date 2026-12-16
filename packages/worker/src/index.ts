@@ -47,8 +47,74 @@ function fail(status: number, error: string): Response {
   return json({ error }, status);
 }
 
+interface Credentials {
+  email: string;
+  code: string;
+  deviceId: string;
+}
+
+/** Reads the body shared by /login and /logout, or returns the error response to send. */
+async function readCredentials(request: Request): Promise<Credentials | Response> {
+  if (request.method !== 'POST') return fail(405, 'Method not allowed');
+
+  const body = await request
+    .json<{ email?: unknown; code?: unknown; deviceId?: unknown } | null>()
+    .catch(() => null);
+  const email = normalizeEmail(body?.email);
+  const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : '';
+  const deviceId = body?.deviceId;
+  if (!email) return fail(400, 'Enter a valid email address');
+  if (!code) return fail(400, 'Enter your code');
+  if (typeof deviceId !== 'string' || !/^[\w-]{8,64}$/.test(deviceId)) {
+    return fail(400, 'This device could not be identified');
+  }
+  return { email, code, deviceId };
+}
+
+/** Public endpoint. The first successful login links the account to that phone. */
+async function login(request: Request, env: Env): Promise<Response> {
+  const credentials = await readCredentials(request);
+  if (credentials instanceof Response) return credentials;
+  const { email, code, deviceId } = credentials;
+
+  // One statement checks and links, so two phones logging in at once cannot both succeed.
+  const user = await env.DB.prepare(
+    `UPDATE users SET device_id = ?1
+     WHERE email = ?2 AND code = ?3 AND (device_id IS NULL OR device_id = ?1)
+     RETURNING email`,
+  )
+    .bind(deviceId, email, code)
+    .first<{ email: string }>();
+  if (user) return json({ user });
+
+  const linkedElsewhere = await env.DB.prepare('SELECT 1 FROM users WHERE email = ? AND code = ?')
+    .bind(email, code)
+    .first();
+  return linkedElsewhere
+    ? fail(403, 'This account is already in use on another device')
+    : fail(401, 'Wrong email or code'); // Does not reveal which emails are registered.
+}
+
+/** Public endpoint. Unlinks the phone so the account can be used on another one. */
+async function logout(request: Request, env: Env): Promise<Response> {
+  const credentials = await readCredentials(request);
+  if (credentials instanceof Response) return credentials;
+  const { email, code, deviceId } = credentials;
+
+  await env.DB.prepare(
+    'UPDATE users SET device_id = NULL WHERE email = ? AND code = ? AND device_id = ?',
+  )
+    .bind(email, code, deviceId)
+    .run();
+  // Succeeds even if nothing matched (for example, the user was deleted): either way
+  // this phone is not linked to the account, so the app can forget the login.
+  return json({ ok: true });
+}
+
 async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === '/login') return login(request, env);
+  if (url.pathname === '/logout') return logout(request, env);
   if (url.pathname !== '/users') return fail(404, 'Not found');
   if (!(await isAuthorized(request, env))) return fail(401, 'Invalid admin key');
 
