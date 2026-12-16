@@ -1,0 +1,15 @@
+name = "streaming-app-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "streaming-app"
+# Printed by: npx wrangler d1 create streaming-app
+database_id = "e660332b-0b47-4ed1-afc8-db2e952701bd"
+migrations_dir = "migrations"
+
+# ADMIN_KEY is a secret, so it is not set here.
+# Production: npx wrangler secret put ADMIN_KEY
+# Local dev:  copy .dev.vars.example to .dev.vars
+
