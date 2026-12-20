@@ -6,7 +6,7 @@ npm-workspaces monorepo. Packages live in `packages/`.
 | --- | --- |
 | `packages/admin-app` | Streaming App Admin Panel: Expo / React Native Android app |
 | `packages/user-app` | Streaming App: the Android app given to users |
-| `packages/worker` | Cloudflare Worker that stores users in a D1 database |
+| `packages/worker` | Cloudflare Worker that stores users and videos in a D1 database |
 
 ## Requirements
 
@@ -48,7 +48,7 @@ Run these from `packages/worker`:
 ```sh
 npx wrangler login
 npx wrangler d1 create streaming-app     # copy database_id into wrangler.toml
-npm run db:migrate:remote                # create the users table
+npm run db:migrate:remote                # create the tables
 npm run deploy                           # prints the Worker URL
 npx wrangler secret put ADMIN_KEY        # paste a long random key
 ```
@@ -61,7 +61,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 Then copy `packages/admin-app/.env.example` to `.env`, fill in the Worker URL and the same key, and rebuild the app.
 
-**Keep the admin APK private.** The key is compiled into it, so anyone who has the APK can look up codes by email, add users and delete them. If it leaks, set a new `ADMIN_KEY` and rebuild.
+**Keep the admin APK private.** The key is compiled into it, so anyone who has the APK can look up codes by email, add and delete users, and add videos. If it leaks, set a new `ADMIN_KEY` and rebuild.
 
 For the user app, copy `packages/user-app/.env.example` to `.env` and fill in the Worker URL only. Never put the admin key there.
 
@@ -79,13 +79,14 @@ The Android ID depends on the key that signs the APK. Changing the signing key g
 
 ### Worker API
 
-Every `/users` request needs `Authorization: Bearer <ADMIN_KEY>`.
+Every `/users` and `/videos` request needs `Authorization: Bearer <ADMIN_KEY>`.
 
 | Request | Result |
 | --- | --- |
 | `POST /users` with `{"email"}` | Creates the user and returns the code. 409 if already registered |
 | `GET /users?email=` | Returns the user and code. 404 if not found |
 | `DELETE /users?email=` | Removes the user. 404 if not found |
+| `POST /videos` with `{"name", "link"}` | Saves the video and returns it. The link must start with `http://` or `https://` |
 | `POST /login` with `{"email", "code", "deviceId"}` | No admin key. Links the phone on first login. 401 if the email or code is wrong, 403 if linked to another phone |
 | `POST /logout` with the same body | No admin key. Unlinks the phone if it is the linked one |
 

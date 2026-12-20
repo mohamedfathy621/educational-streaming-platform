@@ -162,6 +162,54 @@ test('login rejects unknown emails and incomplete requests', async () => {
   assert.equal((await login(null)).status, 400);
 });
 
+async function addVideo(body, key = KEY) {
+  const response = await worker.fetch('/videos', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test('adds a video', async () => {
+  const link = 'https://example.com/videos/intro.mp4?quality=hd';
+  const { status, body } = await addVideo({ name: '  Intro  ', link: ` ${link} ` });
+  assert.equal(status, 201);
+  assert.equal(body.video.name, 'Intro');
+  assert.equal(body.video.link, link);
+  assert.equal(typeof body.video.id, 'number');
+  assert.match(body.video.createdAt, /^\d{4}-\d\d-\d\dT/);
+
+  const second = await addVideo({ name: 'Second', link: 'http://example.com/2' });
+  assert.equal(second.status, 201);
+  assert.notEqual(second.body.video.id, body.video.id);
+});
+
+test('rejects invalid videos', async () => {
+  const link = 'https://example.com/a.mp4';
+  for (const body of [
+    { name: '', link },
+    { name: '   ', link },
+    { name: 'x'.repeat(201), link },
+    { name: 'A', link: '' },
+    { name: 'A', link: 'not a link' },
+    { name: 'A', link: 'ftp://example.com/a.mp4' },
+    { name: 'A', link: 'javascript:alert(1)' },
+    { name: 'A', link: `https://example.com/${'a'.repeat(2048)}` },
+    { link },
+    null,
+  ]) {
+    assert.equal((await addVideo(body)).status, 400, JSON.stringify(body)?.slice(0, 80));
+  }
+});
+
+test('adding a video needs the admin key and POST', async () => {
+  const video = { name: 'A', link: 'https://example.com/a.mp4' };
+  assert.equal((await addVideo(video, 'wrong')).status, 401);
+  const get = await worker.fetch('/videos', { headers: { Authorization: `Bearer ${KEY}` } });
+  assert.equal(get.status, 405);
+});
+
 test('stays locked while the key is still the placeholder', async () => {
   const placeholder = 'REPLACE_WITH_LONG_RANDOM_KEY';
   const unconfigured = await start(placeholder);

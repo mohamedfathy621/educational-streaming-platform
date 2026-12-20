@@ -11,6 +11,16 @@ interface User {
 
 const USER_COLUMNS = 'email, code, created_at AS createdAt';
 
+interface Video {
+  id: number;
+  name: string;
+  link: string;
+  createdAt: string;
+}
+
+const MAX_NAME_LENGTH = 200;
+const MAX_LINK_LENGTH = 2048;
+
 // 32 characters, without the easily confused 0/O and 1/I.
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 8;
@@ -111,12 +121,44 @@ async function logout(request: Request, env: Env): Promise<Response> {
   return json({ ok: true });
 }
 
+/** Admin endpoint: POST /videos saves a video's name and link. */
+async function addVideo(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return fail(405, 'Method not allowed');
+
+  const body = await request.json<{ name?: unknown; link?: unknown } | null>().catch(() => null);
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  const link = typeof body?.link === 'string' ? body.link.trim() : '';
+  if (!name) return fail(400, 'Enter the video name');
+  if (name.length > MAX_NAME_LENGTH) {
+    return fail(400, `The name can be at most ${MAX_NAME_LENGTH} characters`);
+  }
+  if (!isWebLink(link)) return fail(400, 'Enter a valid link starting with http:// or https://');
+
+  const video = await env.DB.prepare(
+    'INSERT INTO videos (name, link) VALUES (?, ?) RETURNING id, name, link, created_at AS createdAt',
+  )
+    .bind(name, link)
+    .first<Video>();
+  return json({ video }, 201);
+}
+
+function isWebLink(value: string): boolean {
+  if (value.length > MAX_LINK_LENGTH) return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === '/login') return login(request, env);
   if (url.pathname === '/logout') return logout(request, env);
-  if (url.pathname !== '/users') return fail(404, 'Not found');
+  if (url.pathname !== '/users' && url.pathname !== '/videos') return fail(404, 'Not found');
   if (!(await isAuthorized(request, env))) return fail(401, 'Invalid admin key');
+  if (url.pathname === '/videos') return addVideo(request, env);
 
   let rawEmail: unknown = url.searchParams.get('email');
   if (request.method === 'POST') {
