@@ -13,7 +13,8 @@ import {
   View,
 } from 'react-native';
 
-import { login, LoginRejectedError, logout } from './src/api';
+import { login, LoginRejectedError, logout, type VideoSummary } from './src/api';
+import { PlayerScreen } from './src/PlayerScreen';
 import { clearSession, loadSession, saveSession, type Session } from './src/session';
 import { VideoList } from './src/VideoList';
 
@@ -155,6 +156,8 @@ function HomeScreen({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<VideoSummary | null>(null);
+  const closePlayer = useCallback(() => setPlaying(null), []);
 
   async function submit() {
     setBusy(true);
@@ -205,7 +208,9 @@ function HomeScreen({
           {error}
         </Text>
       )}
-      <VideoList session={session} onRejected={onRejected} />
+      <VideoList session={session} onRejected={onRejected} onView={setPlaying} />
+      {/* Drawn over the list, so the list keeps its search and scroll position. */}
+      {playing && <PlayerScreen video={playing} session={session} onClose={closePlayer} />}
     </View>
   );
 }

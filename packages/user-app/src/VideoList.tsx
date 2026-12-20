@@ -20,9 +20,11 @@ type Loading = 'first' | 'refresh' | 'more' | null;
 export function VideoList({
   session,
   onRejected,
+  onView,
 }: {
   session: Session;
   onRejected: (e: LoginRejectedError) => void;
+  onView: (video: VideoSummary) => void;
 }) {
   const [query, setQuery] = useState('');
   const [videos, setVideos] = useState<VideoSummary[]>([]);
@@ -104,7 +106,7 @@ export function VideoList({
       <FlatList
         data={videos}
         keyExtractor={(video) => String(video.id)}
-        renderItem={({ item }) => <VideoRow video={item} />}
+        renderItem={({ item }) => <VideoRow video={item} onView={() => onView(item)} />}
         contentContainerStyle={styles.list}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -132,7 +134,7 @@ export function VideoList({
   );
 }
 
-function VideoRow({ video }: { video: VideoSummary }) {
+function VideoRow({ video, onView }: { video: VideoSummary; onView: () => void }) {
   return (
     <View style={styles.row}>
       <Text style={styles.name}>{video.name}</Text>
@@ -140,8 +142,7 @@ function VideoRow({ video }: { video: VideoSummary }) {
         accessibilityRole="button"
         accessibilityLabel={`View ${video.name}`}
         style={({ pressed }) => [styles.viewButton, pressed && styles.pressed]}
-        // Playback comes in the next version.
-        onPress={() => {}}
+        onPress={onView}
       >
         <Text style={styles.viewText}>View</Text>
       </Pressable>

@@ -69,6 +69,19 @@ export const logout = async (session: Session) => {
   await post('/logout', session);
 };
 
+/**
+ * What the video player loads for a video. The Worker streams it from storage and
+ * checks the login sent in these headers on every request the player makes.
+ */
+export const streamSource = (session: Session, videoId: number) => ({
+  uri: `${API_URL}/videos/${videoId}/stream`,
+  headers: {
+    'X-User-Email': session.email,
+    'X-User-Code': session.code,
+    'X-Device-Id': Application.getAndroidId(),
+  },
+});
+
 /** One page of videos, newest first. query matches any part of the name. */
 export const searchVideos = (session: Session, query: string, cursor: number | null) =>
   post<VideoPage>('/videos/search', session, { query, cursor });
