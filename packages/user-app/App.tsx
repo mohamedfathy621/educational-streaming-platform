@@ -17,14 +17,15 @@ import { login, LoginRejectedError, logout, type VideoSummary } from './src/api'
 import { PlayerScreen } from './src/PlayerScreen';
 import { clearSession, loadSession, saveSession, type Session } from './src/session';
 import { VideoList } from './src/VideoList';
+import { t } from './src/i18n';
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
+const errorText = (e: unknown) => (e instanceof Error ? e.message : t.somethingWrong);
 
 type AppState = { session: Session | null; notice: string | null };
 
 /** What to tell a user whose saved login the server refused. */
 const rejectionNotice = (e: LoginRejectedError) =>
-  e.status === 401 ? 'Your account is no longer active. Ask for a new code.' : e.message;
+  e.status === 401 ? t.accountInactive : e.message;
 
 /** Reads the saved login and asks the server whether it is still valid. */
 async function restoreSession(): Promise<AppState> {
@@ -75,15 +76,13 @@ function LoginScreen({
   return (
     <KeyboardAvoidingView style={styles.screen} behavior="padding">
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.heading}>Log in</Text>
-        <Text style={styles.hint}>
-          Enter your email and the code you were given. Your account will be linked to this phone.
-        </Text>
+        <Text style={styles.heading}>{t.loginHeading}</Text>
+        <Text style={styles.hint}>{t.loginHint}</Text>
 
         <View>
-          <Text style={styles.label}>Email</Text>
+          <Text style={styles.label}>{t.email}</Text>
           <TextInput
-            accessibilityLabel="Email"
+            accessibilityLabel={t.email}
             style={styles.input}
             value={email}
             onChangeText={setEmail}
@@ -101,10 +100,10 @@ function LoginScreen({
         </View>
 
         <View>
-          <Text style={styles.label}>Code</Text>
+          <Text style={styles.label}>{t.code}</Text>
           <TextInput
             ref={codeInput}
-            accessibilityLabel="Code"
+            accessibilityLabel={t.code}
             style={[styles.input, styles.codeInput]}
             value={code}
             onChangeText={setCode}
@@ -137,7 +136,7 @@ function LoginScreen({
           {busy ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.buttonText}>Log in</Text>
+            <Text style={styles.buttonText}>{t.loginButton}</Text>
           )}
         </Pressable>
       </ScrollView>
@@ -174,9 +173,9 @@ function HomeScreen({
   }
 
   function confirm() {
-    Alert.alert('Log out?', 'You will need your email and code to log in again.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Log out', style: 'destructive', onPress: submit },
+    Alert.alert(t.logoutTitle, t.logoutMessage, [
+      { text: t.cancel, style: 'cancel' },
+      { text: t.logout, style: 'destructive', onPress: submit },
     ]);
   }
 
@@ -184,7 +183,7 @@ function HomeScreen({
     <View style={[styles.screen, styles.home]}>
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={styles.heading}>Videos</Text>
+          <Text style={styles.heading}>{t.videos}</Text>
           <Text style={styles.hint} numberOfLines={1}>
             {session.email}
           </Text>
@@ -199,7 +198,7 @@ function HomeScreen({
           {busy ? (
             <ActivityIndicator color="#1F5FD0" />
           ) : (
-            <Text style={styles.textButtonText}>Log out</Text>
+            <Text style={styles.textButtonText}>{t.logout}</Text>
           )}
         </Pressable>
       </View>
@@ -234,7 +233,7 @@ export default function App() {
       <StatusBar style="dark" />
       {state === null ? (
         <View style={[styles.screen, styles.content]}>
-          <ActivityIndicator size="large" color="#1F5FD0" accessibilityLabel="Loading" />
+          <ActivityIndicator size="large" color="#1F5FD0" accessibilityLabel={t.loading} />
         </View>
       ) : state.session === null ? (
         <LoginScreen
@@ -252,6 +251,7 @@ export default function App() {
   );
 }
 
+// textAlign: 'left' means "start": React Native turns it to the right in Arabic.
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#F4F6F9' },
   content: {
@@ -268,10 +268,11 @@ const styles = StyleSheet.create({
   headerError: { marginHorizontal: 20, marginTop: 12 },
   textButton: { minHeight: 44, minWidth: 72, alignItems: 'center', justifyContent: 'center' },
   textButtonText: { color: '#1F5FD0', fontSize: 16, fontWeight: '600' },
-  heading: { fontSize: 28, fontWeight: '700', color: '#141B26' },
-  hint: { fontSize: 15, lineHeight: 21, color: '#4A5566' },
-  label: { marginBottom: 6, fontSize: 14, fontWeight: '600', color: '#141B26' },
+  heading: { textAlign: 'left', fontSize: 28, fontWeight: '700', color: '#141B26' },
+  hint: { textAlign: 'left', fontSize: 15, lineHeight: 21, color: '#4A5566' },
+  label: { textAlign: 'left', marginBottom: 6, fontSize: 14, fontWeight: '600', color: '#141B26' },
   input: {
+    textAlign: 'left',
     minHeight: 52,
     borderWidth: 1,
     borderColor: '#C3CBD7',
@@ -283,6 +284,7 @@ const styles = StyleSheet.create({
   },
   codeInput: { fontFamily: 'monospace', letterSpacing: 2 },
   error: {
+    textAlign: 'left',
     borderRadius: 12,
     padding: 16,
     fontSize: 15,

@@ -27,7 +27,8 @@
           "supportsBackgroundPlayback": false,
           "supportsPictureInPicture": false
         }
-      ]
+      ],
+      "expo-localization"
     ]
   }
 }

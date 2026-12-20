@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { streamSource, type VideoSummary } from './api';
+import { t } from './i18n';
 import type { Session } from './session';
 
 export function PlayerScreen({
@@ -42,11 +43,11 @@ export function PlayerScreen({
       <View style={styles.header}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Back to videos"
+          accessibilityLabel={t.backToVideos}
           style={({ pressed }) => [styles.back, pressed && styles.pressed]}
           onPress={onClose}
         >
-          <Text style={styles.backText}>Back</Text>
+          <Text style={styles.backText}>{t.back}</Text>
         </Pressable>
         <Text style={styles.title} numberOfLines={2}>
           {video.name}
@@ -90,14 +91,14 @@ function Player({
     return (
       <View style={styles.center}>
         <Text accessibilityLiveRegion="polite" style={styles.errorText}>
-          This video could not be played. Check your connection and try again.
+          {t.playError}
         </Text>
         <Pressable
           accessibilityRole="button"
           style={({ pressed }) => [styles.retry, pressed && styles.pressed]}
           onPress={onRetry}
         >
-          <Text style={styles.retryText}>Try again</Text>
+          <Text style={styles.retryText}>{t.tryAgain}</Text>
         </Pressable>
       </View>
     );
@@ -122,13 +123,14 @@ function Player({
           style={StyleSheet.absoluteFill}
           size="large"
           color="#fff"
-          accessibilityLabel="Loading video"
+          accessibilityLabel={t.loadingVideo}
         />
       )}
     </View>
   );
 }
 
+// textAlign: 'left' means "start": React Native turns it to the right in Arabic.
 const styles = StyleSheet.create({
   screen: {
     ...StyleSheet.absoluteFill,
@@ -138,7 +140,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8 },
   back: { minHeight: 48, minWidth: 64, alignItems: 'center', justifyContent: 'center' },
   backText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  title: { flex: 1, color: '#fff', fontSize: 16, lineHeight: 22 },
+  title: { textAlign: 'left', flex: 1, color: '#fff', fontSize: 16, lineHeight: 22 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 16 },
   video: { width: '100%', aspectRatio: 16 / 9 },
   errorText: { color: '#fff', fontSize: 15, lineHeight: 21, textAlign: 'center' },

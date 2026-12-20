@@ -1,5 +1,6 @@
 import * as Application from 'expo-application';
 
+import { serverMessage, t } from './i18n';
 import type { Session } from './session';
 
 const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
@@ -28,13 +29,13 @@ export interface VideoPage {
 
 async function post<T>(path: string, session: Session, extra?: object): Promise<T> {
   if (API_URL === '' || API_URL.includes('REPLACE')) {
-    throw new Error('The app is not connected to a server yet');
+    throw new Error(t.notConnected);
   }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response: Response;
-  let body: (T & { error?: string }) | null;
+  let body: (T & { code?: string; error?: string }) | null;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method: 'POST',
@@ -44,15 +45,19 @@ async function post<T>(path: string, session: Session, extra?: object): Promise<
     });
     body = await response.json().catch(() => null);
   } catch {
-    throw new Error('Could not reach the server. Check your connection and try again.');
+    throw new Error(t.networkError);
   } finally {
     clearTimeout(timer);
   }
   // Requiring our own error body avoids mistaking a network's block page for a refusal.
   if ((response.status === 401 || response.status === 403) && body?.error) {
-    throw new LoginRejectedError(body.error, response.status);
+    throw new LoginRejectedError(serverMessage(body.code, body.error), response.status);
   }
-  if (!response.ok || !body) throw new Error(body?.error ?? `Server error (${response.status})`);
+  if (!response.ok || !body) {
+    throw new Error(
+      body?.error ? serverMessage(body.code, body.error) : t.serverError(response.status),
+    );
+  }
   return body;
 }
 

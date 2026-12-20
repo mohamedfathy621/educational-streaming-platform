@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 
 import { LoginRejectedError, searchVideos, type VideoSummary } from './api';
+import { t } from './i18n';
 import type { Session } from './session';
 
 /** Waits for a pause in typing before searching. */
@@ -50,7 +51,7 @@ export function VideoList({
     } catch (e) {
       if (request !== latestRequest.current) return;
       if (e instanceof LoginRejectedError) return onRejected(e);
-      setError(e instanceof Error ? e.message : 'Something went wrong');
+      setError(e instanceof Error ? e.message : t.somethingWrong);
     } finally {
       if (request === latestRequest.current) setLoading(null);
     }
@@ -79,21 +80,17 @@ export function VideoList({
     if (loading === 'first' || waiting) {
       return <ActivityIndicator style={styles.spinner} size="large" color="#1F5FD0" />;
     }
-    return (
-      <Text style={styles.empty}>
-        {term === '' ? 'No videos yet.' : `No videos match "${term}".`}
-      </Text>
-    );
+    return <Text style={styles.empty}>{term === '' ? t.noVideos : t.noMatch(term)}</Text>;
   }
 
   return (
     <View style={styles.container}>
       <TextInput
-        accessibilityLabel="Search videos"
+        accessibilityLabel={t.searchPlaceholder}
         style={styles.search}
         value={query}
         onChangeText={setQuery}
-        placeholder="Search videos"
+        placeholder={t.searchPlaceholder}
         placeholderTextColor="#7A8494"
         autoCorrect={false}
         returnKeyType="search"
@@ -101,7 +98,11 @@ export function VideoList({
         clearButtonMode="while-editing"
       />
       {videos.length > 0 && (loading === 'first' || (waiting && error === null)) && (
-        <ActivityIndicator style={styles.updating} color="#1F5FD0" accessibilityLabel="Searching" />
+        <ActivityIndicator
+          style={styles.updating}
+          color="#1F5FD0"
+          accessibilityLabel={t.searching}
+        />
       )}
       <FlatList
         data={videos}
@@ -140,11 +141,11 @@ function VideoRow({ video, onView }: { video: VideoSummary; onView: () => void }
       <Text style={styles.name}>{video.name}</Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`View ${video.name}`}
+        accessibilityLabel={t.viewVideo(video.name)}
         style={({ pressed }) => [styles.viewButton, pressed && styles.pressed]}
         onPress={onView}
       >
-        <Text style={styles.viewText}>View</Text>
+        <Text style={styles.viewText}>{t.view}</Text>
       </Pressable>
     </View>
   );
@@ -161,15 +162,17 @@ function ErrorRow({ message, onRetry }: { message: string; onRetry: () => void }
         style={({ pressed }) => [styles.retry, pressed && styles.pressed]}
         onPress={onRetry}
       >
-        <Text style={styles.viewText}>Try again</Text>
+        <Text style={styles.viewText}>{t.tryAgain}</Text>
       </Pressable>
     </View>
   );
 }
 
+// textAlign: 'left' means "start": React Native turns it to the right in Arabic.
 const styles = StyleSheet.create({
   container: { flex: 1 },
   search: {
+    textAlign: 'left',
     minHeight: 52,
     marginHorizontal: 20,
     marginTop: 16,
@@ -193,7 +196,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: '#fff',
   },
-  name: { flex: 1, fontSize: 16, lineHeight: 22, color: '#141B26' },
+  name: { textAlign: 'left', flex: 1, fontSize: 16, lineHeight: 22, color: '#141B26' },
   viewButton: {
     minHeight: 44,
     minWidth: 72,
@@ -210,7 +213,7 @@ const styles = StyleSheet.create({
   updating: { marginTop: 12 },
   empty: { marginTop: 32, textAlign: 'center', fontSize: 15, lineHeight: 21, color: '#4A5566' },
   error: { gap: 12, borderRadius: 12, padding: 16, backgroundColor: '#FDE8E6' },
-  errorText: { fontSize: 15, lineHeight: 21, color: '#8A1C12' },
+  errorText: { textAlign: 'left', fontSize: 15, lineHeight: 21, color: '#8A1C12' },
   retry: {
     minHeight: 44,
     alignItems: 'center',
