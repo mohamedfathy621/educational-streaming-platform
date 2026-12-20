@@ -1,9 +1,10 @@
 import { StatusBar } from 'expo-status-bar';
-import { type ComponentRef, useEffect, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  StatusBar as NativeStatusBar,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,10 +15,15 @@ import {
 
 import { login, LoginRejectedError, logout } from './src/api';
 import { clearSession, loadSession, saveSession, type Session } from './src/session';
+import { VideoList } from './src/VideoList';
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
 type AppState = { session: Session | null; notice: string | null };
+
+/** What to tell a user whose saved login the server refused. */
+const rejectionNotice = (e: LoginRejectedError) =>
+  e.status === 401 ? 'Your account is no longer active. Ask for a new code.' : e.message;
 
 /** Reads the saved login and asks the server whether it is still valid. */
 async function restoreSession(): Promise<AppState> {
@@ -28,9 +34,7 @@ async function restoreSession(): Promise<AppState> {
   } catch (e) {
     if (e instanceof LoginRejectedError) {
       await clearSession().catch(() => {}); // If this fails, the next start checks again.
-      const notice =
-        e.status === 401 ? 'Your account is no longer active. Ask for a new code.' : e.message;
-      return { session: null, notice };
+      return { session: null, notice: rejectionNotice(e) };
     }
     // No connection or a server fault says nothing about the account: stay logged in.
   }
@@ -140,7 +144,15 @@ function LoginScreen({
   );
 }
 
-function HomeScreen({ session, onLogout }: { session: Session; onLogout: () => void }) {
+function HomeScreen({
+  session,
+  onLogout,
+  onRejected,
+}: {
+  session: Session;
+  onLogout: () => void;
+  onRejected: (e: LoginRejectedError) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -166,27 +178,34 @@ function HomeScreen({ session, onLogout }: { session: Session; onLogout: () => v
   }
 
   return (
-    <View style={[styles.screen, styles.content]}>
-      <Text style={styles.heading}>You're logged in</Text>
-      <Text style={styles.hint}>{session.email}</Text>
+    <View style={[styles.screen, styles.home]}>
+      <View style={styles.header}>
+        <View style={styles.headerText}>
+          <Text style={styles.heading}>Videos</Text>
+          <Text style={styles.hint} numberOfLines={1}>
+            {session.email}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: busy, busy }}
+          disabled={busy}
+          style={({ pressed }) => [styles.textButton, pressed && styles.pressed]}
+          onPress={confirm}
+        >
+          {busy ? (
+            <ActivityIndicator color="#1F5FD0" />
+          ) : (
+            <Text style={styles.textButtonText}>Log out</Text>
+          )}
+        </Pressable>
+      </View>
       {error && (
-        <Text accessibilityLiveRegion="polite" style={styles.error}>
+        <Text accessibilityLiveRegion="polite" style={[styles.error, styles.headerError]}>
           {error}
         </Text>
       )}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ disabled: busy, busy }}
-        disabled={busy}
-        style={({ pressed }) => [
-          styles.button,
-          pressed && styles.pressed,
-          busy && styles.buttonDisabled,
-        ]}
-        onPress={confirm}
-      >
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Log out</Text>}
-      </Pressable>
+      <VideoList session={session} onRejected={onRejected} />
     </View>
   );
 }
@@ -194,6 +213,12 @@ function HomeScreen({ session, onLogout }: { session: Session; onLogout: () => v
 export default function App() {
   // null until the saved login has been read and checked.
   const [state, setState] = useState<AppState | null>(null);
+
+  // The server refused the saved login while the app was in use.
+  const handleRejected = useCallback((e: LoginRejectedError) => {
+    clearSession().catch(() => {});
+    setState({ session: null, notice: rejectionNotice(e) });
+  }, []);
 
   useEffect(() => {
     restoreSession().then(setState);
@@ -215,6 +240,7 @@ export default function App() {
         <HomeScreen
           session={state.session}
           onLogout={() => setState({ session: null, notice: null })}
+          onRejected={handleRejected}
         />
       )}
     </>
@@ -230,6 +256,13 @@ const styles = StyleSheet.create({
     paddingVertical: 64,
     gap: 16,
   },
+  // The app draws edge to edge, so keep the list clear of the status bar.
+  home: { paddingTop: (NativeStatusBar.currentHeight ?? 24) + 12 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20 },
+  headerText: { flex: 1 },
+  headerError: { marginHorizontal: 20, marginTop: 12 },
+  textButton: { minHeight: 44, minWidth: 72, alignItems: 'center', justifyContent: 'center' },
+  textButtonText: { color: '#1F5FD0', fontSize: 16, fontWeight: '600' },
   heading: { fontSize: 28, fontWeight: '700', color: '#141B26' },
   hint: { fontSize: 15, lineHeight: 21, color: '#4A5566' },
   label: { marginBottom: 6, fontSize: 14, fontWeight: '600', color: '#141B26' },

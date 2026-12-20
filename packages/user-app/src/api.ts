@@ -15,7 +15,18 @@ export class LoginRejectedError extends Error {
   }
 }
 
-async function post(path: string, session: Session): Promise<void> {
+export interface VideoSummary {
+  id: number;
+  name: string;
+}
+
+export interface VideoPage {
+  videos: VideoSummary[];
+  /** Pass to searchVideos for the next page. null on the last page. */
+  nextCursor: number | null;
+}
+
+async function post<T>(path: string, session: Session, extra?: object): Promise<T> {
   if (API_URL === '' || API_URL.includes('REPLACE')) {
     throw new Error('The app is not connected to a server yet');
   }
@@ -23,12 +34,12 @@ async function post(path: string, session: Session): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response: Response;
-  let body: { error?: string } | null;
+  let body: (T & { error?: string }) | null;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...session, deviceId: Application.getAndroidId() }),
+      body: JSON.stringify({ ...extra, ...session, deviceId: Application.getAndroidId() }),
       signal: controller.signal,
     });
     body = await response.json().catch(() => null);
@@ -42,13 +53,22 @@ async function post(path: string, session: Session): Promise<void> {
     throw new LoginRejectedError(body.error, response.status);
   }
   if (!response.ok || !body) throw new Error(body?.error ?? `Server error (${response.status})`);
+  return body;
 }
 
 /**
  * Links the account to this phone. Fails if it is linked to another one.
  * Also used at startup to check that a saved login is still valid.
  */
-export const login = (session: Session) => post('/login', session);
+export const login = async (session: Session) => {
+  await post('/login', session);
+};
 
 /** Unlinks this phone so the account can be used on another one. */
-export const logout = (session: Session) => post('/logout', session);
+export const logout = async (session: Session) => {
+  await post('/logout', session);
+};
+
+/** One page of videos, newest first. query matches any part of the name. */
+export const searchVideos = (session: Session, query: string, cursor: number | null) =>
+  post<VideoPage>('/videos/search', session, { query, cursor });
