@@ -22,6 +22,8 @@ interface Video {
 
 const MAX_NAME_LENGTH = 200;
 const MAX_LINK_LENGTH = 2048;
+const PAGE_SIZE = 20;
+const MAX_QUERY_LENGTH = 100;
 
 // 32 characters, without the easily confused 0/O and 1/I.
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -55,8 +57,38 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-function fail(status: number, error: string): Response {
-  return json({ error }, status);
+/**
+ * Every error the Worker returns. The apps show their own translation of `code`, so a
+ * code must never change meaning; `error` is the English text for anything else.
+ */
+const ERRORS = {
+  method_not_allowed: 'Method not allowed',
+  invalid_email: 'Enter a valid email address',
+  missing_code: 'Enter your code',
+  invalid_device: 'This device could not be identified',
+  wrong_credentials: 'Wrong email or code',
+  device_mismatch: 'This account is already in use on another device',
+  invalid_page: 'Invalid page',
+  video_not_found: 'No video with this id',
+  storage_not_configured: 'Video storage is not set up yet',
+  link_not_in_bucket: "This video's link is not a file in the Backblaze bucket",
+  file_missing: 'The video file is missing from storage',
+  storage_error: 'Video storage error',
+  missing_name: 'Enter the video name',
+  invalid_link: 'Enter a valid link starting with http:// or https://',
+  not_found: 'Not found',
+  invalid_admin_key: 'Invalid admin key',
+  email_taken: 'This email is already registered',
+  user_not_found: 'No user with this email',
+  server_error: 'Server error',
+  query_too_long: `Search can be at most ${MAX_QUERY_LENGTH} characters`,
+  name_too_long: `The name can be at most ${MAX_NAME_LENGTH} characters`,
+} as const;
+
+export type ErrorCode = keyof typeof ERRORS;
+
+function fail(status: number, code: ErrorCode): Response {
+  return json({ code, error: ERRORS[code] }, status);
 }
 
 interface Credentials {
@@ -74,7 +106,7 @@ type Body = Record<string, unknown>;
 async function readCredentials(
   request: Request,
 ): Promise<{ credentials: Credentials; body: Body } | Response> {
-  if (request.method !== 'POST') return fail(405, 'Method not allowed');
+  if (request.method !== 'POST') return fail(405, 'method_not_allowed');
 
   const parsed = await request.json<unknown>().catch(() => null);
   const body: Body = parsed !== null && typeof parsed === 'object' ? (parsed as Body) : {};
@@ -89,10 +121,10 @@ function parseCredentials(
 ): Credentials | Response {
   const email = normalizeEmail(rawEmail);
   const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
-  if (!email) return fail(400, 'Enter a valid email address');
-  if (!code) return fail(400, 'Enter your code');
+  if (!email) return fail(400, 'invalid_email');
+  if (!code) return fail(400, 'missing_code');
   if (typeof deviceId !== 'string' || !/^[\w-]{8,64}$/.test(deviceId)) {
-    return fail(400, 'This device could not be identified');
+    return fail(400, 'invalid_device');
   }
   return { email, code, deviceId };
 }
@@ -104,9 +136,9 @@ async function refuseUnlessLoggedIn(env: Env, credentials: Credentials): Promise
   )
     .bind(credentials.email, credentials.code)
     .first<{ deviceId: string | null }>();
-  if (!user) return fail(401, 'Wrong email or code');
+  if (!user) return fail(401, 'wrong_credentials');
   if (user.deviceId !== credentials.deviceId) {
-    return fail(403, 'This account is already in use on another device');
+    return fail(403, 'device_mismatch');
   }
   return null;
 }
@@ -130,9 +162,7 @@ async function login(request: Request, env: Env): Promise<Response> {
   const linkedElsewhere = await env.DB.prepare('SELECT 1 FROM users WHERE email = ? AND code = ?')
     .bind(email, code)
     .first();
-  return linkedElsewhere
-    ? fail(403, 'This account is already in use on another device')
-    : fail(401, 'Wrong email or code'); // Does not reveal which emails are registered.
+  return linkedElsewhere ? fail(403, 'device_mismatch') : fail(401, 'wrong_credentials'); // Does not reveal which emails are registered.
 }
 
 /** Public endpoint. Unlinks the phone so the account can be used on another one. */
@@ -150,9 +180,6 @@ async function logout(request: Request, env: Env): Promise<Response> {
   // this phone is not linked to the account, so the app can forget the login.
   return json({ ok: true });
 }
-
-const PAGE_SIZE = 20;
-const MAX_QUERY_LENGTH = 100;
 
 // Spellings treated as the same letter when searching, mostly Arabic.
 const SEARCH_FOLDS: [string, string][] = [
@@ -203,11 +230,11 @@ async function searchVideos(request: Request, env: Env): Promise<Response> {
 
   const query = typeof body.query === 'string' ? body.query.trim() : '';
   if (query.length > MAX_QUERY_LENGTH) {
-    return fail(400, `Search can be at most ${MAX_QUERY_LENGTH} characters`);
+    return fail(400, 'query_too_long');
   }
   const cursor = body.cursor ?? null;
   if (cursor !== null && !(Number.isSafeInteger(cursor) && (cursor as number) > 0)) {
-    return fail(400, 'Invalid page');
+    return fail(400, 'invalid_page');
   }
 
   const refusal = await refuseUnlessLoggedIn(env, credentials);
@@ -254,7 +281,7 @@ const STREAM_HEADERS = [
  */
 async function streamVideo(request: Request, env: Env, id: number): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return fail(405, 'Method not allowed');
+    return fail(405, 'method_not_allowed');
   }
   const credentials = parseCredentials(
     request.headers.get('X-User-Email'),
@@ -268,10 +295,10 @@ async function streamVideo(request: Request, env: Env, id: number): Promise<Resp
   const video = await env.DB.prepare('SELECT link FROM videos WHERE id = ?')
     .bind(id)
     .first<{ link: string }>();
-  if (!video) return fail(404, 'No video with this id');
-  if (!isB2Configured(env)) return fail(503, 'Video storage is not set up yet');
+  if (!video) return fail(404, 'video_not_found');
+  if (!isB2Configured(env)) return fail(503, 'storage_not_configured');
   const key = objectKeyFromLink(video.link, env.B2_BUCKET as string);
-  if (!key) return fail(422, "This video's link is not a file in the Backblaze bucket");
+  if (!key) return fail(422, 'link_not_in_bucket');
 
   const stored = await fetchFromB2(
     env as Required<Env>,
@@ -279,10 +306,10 @@ async function streamVideo(request: Request, env: Env, id: number): Promise<Resp
     request.method,
     request.headers.get('Range'),
   );
-  if (stored.status === 404) return fail(404, 'The video file is missing from storage');
+  if (stored.status === 404) return fail(404, 'file_missing');
   if (![200, 206, 304, 416].includes(stored.status)) {
     console.error('Storage error', stored.status, await stored.text().catch(() => ''));
-    return fail(502, 'Video storage error');
+    return fail(502, 'storage_error');
   }
   const headers = new Headers({ 'Cache-Control': 'private, no-store' });
   for (const name of STREAM_HEADERS) {
@@ -297,16 +324,16 @@ async function streamVideo(request: Request, env: Env, id: number): Promise<Resp
 
 /** Admin endpoint: POST /videos saves a video's name and link. */
 async function addVideo(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'POST') return fail(405, 'Method not allowed');
+  if (request.method !== 'POST') return fail(405, 'method_not_allowed');
 
   const body = await request.json<{ name?: unknown; link?: unknown } | null>().catch(() => null);
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
   const link = typeof body?.link === 'string' ? body.link.trim() : '';
-  if (!name) return fail(400, 'Enter the video name');
+  if (!name) return fail(400, 'missing_name');
   if (name.length > MAX_NAME_LENGTH) {
-    return fail(400, `The name can be at most ${MAX_NAME_LENGTH} characters`);
+    return fail(400, 'name_too_long');
   }
-  if (!isWebLink(link)) return fail(400, 'Enter a valid link starting with http:// or https://');
+  if (!isWebLink(link)) return fail(400, 'invalid_link');
 
   const video = await env.DB.prepare(
     'INSERT INTO videos (name, link) VALUES (?, ?) RETURNING id, name, link, created_at AS createdAt',
@@ -333,8 +360,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/videos/search') return searchVideos(request, env);
   const stream = url.pathname.match(/^\/videos\/([1-9]\d{0,15})\/stream$/);
   if (stream) return streamVideo(request, env, Number(stream[1]));
-  if (url.pathname !== '/users' && url.pathname !== '/videos') return fail(404, 'Not found');
-  if (!(await isAuthorized(request, env))) return fail(401, 'Invalid admin key');
+  if (url.pathname !== '/users' && url.pathname !== '/videos') return fail(404, 'not_found');
+  if (!(await isAuthorized(request, env))) return fail(401, 'invalid_admin_key');
   if (url.pathname === '/videos') return addVideo(request, env);
 
   let rawEmail: unknown = url.searchParams.get('email');
@@ -346,30 +373,30 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
   switch (request.method) {
     case 'POST': {
-      if (!email) return fail(400, 'Enter a valid email address');
+      if (!email) return fail(400, 'invalid_email');
       const user = await env.DB.prepare(
         `INSERT INTO users (email, code) VALUES (?, ?) ON CONFLICT (email) DO NOTHING RETURNING ${USER_COLUMNS}`,
       )
         .bind(email, generateCode())
         .first<User>();
-      return user ? json({ user }, 201) : fail(409, 'This email is already registered');
+      return user ? json({ user }, 201) : fail(409, 'email_taken');
     }
     case 'GET': {
-      if (!email) return fail(400, 'Enter a valid email address');
+      if (!email) return fail(400, 'invalid_email');
       const user = await env.DB.prepare(`SELECT ${USER_COLUMNS} FROM users WHERE email = ?`)
         .bind(email)
         .first<User>();
-      return user ? json({ user }) : fail(404, 'No user with this email');
+      return user ? json({ user }) : fail(404, 'user_not_found');
     }
     case 'DELETE': {
-      if (!email) return fail(400, 'Enter a valid email address');
+      if (!email) return fail(400, 'invalid_email');
       const deleted = await env.DB.prepare('DELETE FROM users WHERE email = ? RETURNING email')
         .bind(email)
         .first<{ email: string }>();
-      return deleted ? json({ email: deleted.email }) : fail(404, 'No user with this email');
+      return deleted ? json({ email: deleted.email }) : fail(404, 'user_not_found');
     }
     default:
-      return fail(405, 'Method not allowed');
+      return fail(405, 'method_not_allowed');
   }
 }
 
@@ -379,7 +406,7 @@ export default {
       return await handle(request, env);
     } catch (error) {
       console.error(error);
-      return fail(500, 'Server error');
+      return fail(500, 'server_error');
     }
   },
 } satisfies ExportedHandler<Env>;

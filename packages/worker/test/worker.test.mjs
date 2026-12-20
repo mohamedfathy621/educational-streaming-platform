@@ -427,6 +427,34 @@ test('reports videos that cannot be streamed', async () => {
   assert.equal(await status(1, 'POST'), 405);
 });
 
+test('every error has a code the apps can translate', async () => {
+  const unknown = await login({
+    email: 'nobody@example.com',
+    code: 'ABCDEFGH',
+    deviceId: 'aaaaaaaaaaaaaaaa',
+  });
+  assert.deepEqual(unknown.body, { code: 'wrong_credentials', error: 'Wrong email or code' });
+
+  const taken = await call('POST', 'coded@example.com').then(() =>
+    call('POST', 'coded@example.com'),
+  );
+  assert.equal(taken.body.code, 'email_taken');
+  assert.equal((await call('GET', 'missing@example.com')).body.code, 'user_not_found');
+  assert.equal((await call('GET', 'x', { key: 'wrong' })).body.code, 'invalid_admin_key');
+  const long = await addVideo({ name: 'x'.repeat(201), link: 'https://example.com/a' });
+  assert.deepEqual(long.body, {
+    code: 'name_too_long',
+    error: 'The name can be at most 200 characters',
+  });
+  assert.equal((await addVideo({ name: 'A', link: 'nope' })).body.code, 'invalid_link');
+  const session = await viewer('coded-viewer@example.com');
+  assert.equal((await search(session, 'x'.repeat(101))).body.code, 'query_too_long');
+  assert.equal(
+    (await search({ ...session, deviceId: 'ffffffffffffffff' }, '')).body.code,
+    'device_mismatch',
+  );
+});
+
 test('streaming waits until storage is configured', async () => {
   const unconfigured = await start(KEY);
   try {
