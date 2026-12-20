@@ -1,7 +1,7 @@
 import { useEvent } from 'expo';
 import { StatusBar } from 'expo-status-bar';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { useEffect, useState } from 'react';
+import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -56,6 +56,7 @@ export function PlayerScreen({
         key={attempt}
         video={video}
         session={session}
+        onClose={onClose}
         onRetry={() => setAttempt((n) => n + 1)}
       />
     </View>
@@ -65,14 +66,25 @@ export function PlayerScreen({
 function Player({
   video,
   session,
+  onClose,
   onRetry,
 }: {
   video: VideoSummary;
   session: Session;
+  onClose: () => void;
   onRetry: () => void;
 }) {
   const player = useVideoPlayer(streamSource(session, video.id), (p) => p.play());
   const { status } = useEvent(player, 'statusChange', { status: player.status });
+  const view = useRef<ComponentRef<typeof VideoView>>(null);
+  const openedFullscreen = useRef(false);
+
+  // Opens fullscreen by itself once the video shows, so the user doesn't have to.
+  function enterFullscreenOnce() {
+    if (openedFullscreen.current) return;
+    openedFullscreen.current = true;
+    view.current?.enterFullscreen().catch(() => {}); // If it fails, the video still plays here.
+  }
 
   if (status === 'error') {
     return (
@@ -94,12 +106,16 @@ function Player({
   return (
     <View style={styles.center}>
       <VideoView
+        ref={view}
         style={styles.video}
         player={player}
         nativeControls
         contentFit="contain"
         fullscreenOptions={{ enable: true }}
         allowsPictureInPicture={false}
+        onFirstFrameRender={enterFullscreenOnce}
+        // Leaving fullscreen goes straight back to the list.
+        onFullscreenExit={onClose}
       />
       {status === 'loading' && (
         <ActivityIndicator
