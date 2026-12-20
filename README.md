@@ -89,5 +89,8 @@ Every `/users` and `/videos` request needs `Authorization: Bearer <ADMIN_KEY>`.
 | `POST /videos` with `{"name", "link"}` | Saves the video and returns it. The link must start with `http://` or `https://` |
 | `POST /login` with `{"email", "code", "deviceId"}` | No admin key. Links the phone on first login. 401 if the email or code is wrong, 403 if linked to another phone |
 | `POST /logout` with the same body | No admin key. Unlinks the phone if it is the linked one |
+| `POST /videos/search` with the same body plus optional `query` and `cursor` | No admin key; needs a user logged in on that phone. Returns 20 videos, newest first, as `{videos: [{id, name}], nextCursor}`. Pass `nextCursor` back for the next page; it is `null` on the last page |
+
+Video search matches any part of the name, ignoring case for A to Z. For Arabic it also ignores diacritics (tashkeel) and tatweel, and treats أ إ آ ٱ as ا, ة as ه, ى as ي, ؤ as و and ئ as ي. For example, `احمد` finds `أحمد`.
 
 Run the Worker tests with `npm test -w worker`. They use a temporary local database, so no Cloudflare account is needed.

@@ -63,29 +63,35 @@ interface Credentials {
   deviceId: string;
 }
 
-/** Reads the body shared by /login and /logout, or returns the error response to send. */
-async function readCredentials(request: Request): Promise<Credentials | Response> {
+type Body = Record<string, unknown>;
+
+/**
+ * Reads a POST body that carries the user's login (/login, /logout, /videos/search),
+ * or returns the error response to send.
+ */
+async function readCredentials(
+  request: Request,
+): Promise<{ credentials: Credentials; body: Body } | Response> {
   if (request.method !== 'POST') return fail(405, 'Method not allowed');
 
-  const body = await request
-    .json<{ email?: unknown; code?: unknown; deviceId?: unknown } | null>()
-    .catch(() => null);
-  const email = normalizeEmail(body?.email);
-  const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : '';
-  const deviceId = body?.deviceId;
+  const parsed = await request.json<unknown>().catch(() => null);
+  const body: Body = parsed !== null && typeof parsed === 'object' ? (parsed as Body) : {};
+  const email = normalizeEmail(body.email);
+  const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+  const deviceId = body.deviceId;
   if (!email) return fail(400, 'Enter a valid email address');
   if (!code) return fail(400, 'Enter your code');
   if (typeof deviceId !== 'string' || !/^[\w-]{8,64}$/.test(deviceId)) {
     return fail(400, 'This device could not be identified');
   }
-  return { email, code, deviceId };
+  return { credentials: { email, code, deviceId }, body };
 }
 
 /** Public endpoint. The first successful login links the account to that phone. */
 async function login(request: Request, env: Env): Promise<Response> {
-  const credentials = await readCredentials(request);
-  if (credentials instanceof Response) return credentials;
-  const { email, code, deviceId } = credentials;
+  const read = await readCredentials(request);
+  if (read instanceof Response) return read;
+  const { email, code, deviceId } = read.credentials;
 
   // One statement checks and links, so two phones logging in at once cannot both succeed.
   const user = await env.DB.prepare(
@@ -107,9 +113,9 @@ async function login(request: Request, env: Env): Promise<Response> {
 
 /** Public endpoint. Unlinks the phone so the account can be used on another one. */
 async function logout(request: Request, env: Env): Promise<Response> {
-  const credentials = await readCredentials(request);
-  if (credentials instanceof Response) return credentials;
-  const { email, code, deviceId } = credentials;
+  const read = await readCredentials(request);
+  if (read instanceof Response) return read;
+  const { email, code, deviceId } = read.credentials;
 
   await env.DB.prepare(
     'UPDATE users SET device_id = NULL WHERE email = ? AND code = ? AND device_id = ?',
@@ -119,6 +125,100 @@ async function logout(request: Request, env: Env): Promise<Response> {
   // Succeeds even if nothing matched (for example, the user was deleted): either way
   // this phone is not linked to the account, so the app can forget the login.
   return json({ ok: true });
+}
+
+const PAGE_SIZE = 20;
+const MAX_QUERY_LENGTH = 100;
+
+// Spellings treated as the same letter when searching, mostly Arabic.
+const SEARCH_FOLDS: [string, string][] = [
+  ['أ', 'ا'],
+  ['إ', 'ا'],
+  ['آ', 'ا'],
+  ['ٱ', 'ا'],
+  ['ة', 'ه'],
+  ['ى', 'ي'],
+  ['ی', 'ي'], // Persian yeh
+  ['ؤ', 'و'],
+  ['ئ', 'ي'],
+  ['ک', 'ك'], // Persian kaf
+];
+// Ignored when searching: Arabic diacritics (tashkeel), superscript alef, tatweel, and the
+// combining hamza marks, so names typed with a separate hamza still match.
+const SEARCH_IGNORED = [
+  ...Array.from({ length: 8 }, (_, i) => String.fromCharCode(0x064b + i)), // U+064B to U+0652
+  '\u0654',
+  '\u0655',
+  '\u0670',
+  '\u0640',
+];
+
+/** The query side of the search. Must match searchableNameSql. */
+function searchable(text: string): string {
+  let result = text.normalize('NFC').replace(/[A-Z]/g, (c) => c.toLowerCase());
+  for (const mark of SEARCH_IGNORED) result = result.replaceAll(mark, '');
+  for (const [from, to] of SEARCH_FOLDS) result = result.replaceAll(from, to);
+  return result;
+}
+
+/**
+ * The same changes as searchable(), applied to the name column in SQL. It is applied
+ * when searching, so stored names never need rewriting. lower() only changes A to Z,
+ * like searchable().
+ */
+const searchableNameSql = [
+  ...SEARCH_IGNORED.map((mark): [string, string] => [mark, '']),
+  ...SEARCH_FOLDS,
+].reduce((sql, [from, to]) => `replace(${sql}, '${from}', '${to}')`, 'lower(name)');
+
+/** User endpoint: one page of videos, newest first, optionally filtered by part of the name. */
+async function searchVideos(request: Request, env: Env): Promise<Response> {
+  const read = await readCredentials(request);
+  if (read instanceof Response) return read;
+  const { credentials, body } = read;
+
+  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  if (query.length > MAX_QUERY_LENGTH) {
+    return fail(400, `Search can be at most ${MAX_QUERY_LENGTH} characters`);
+  }
+  const cursor = body.cursor ?? null;
+  if (cursor !== null && !(Number.isSafeInteger(cursor) && (cursor as number) > 0)) {
+    return fail(400, 'Invalid page');
+  }
+
+  // Only a user who is logged in on this phone may list videos.
+  const user = await env.DB.prepare(
+    'SELECT device_id AS deviceId FROM users WHERE email = ? AND code = ?',
+  )
+    .bind(credentials.email, credentials.code)
+    .first<{ deviceId: string | null }>();
+  if (!user) return fail(401, 'Wrong email or code');
+  if (user.deviceId !== credentials.deviceId) {
+    return fail(403, 'This account is already in use on another device');
+  }
+
+  const conditions: string[] = [];
+  const params: (string | number)[] = [];
+  if (cursor !== null) {
+    conditions.push('id < ?');
+    params.push(cursor as number);
+  }
+  const term = searchable(query);
+  if (term !== '') {
+    conditions.push(`${searchableNameSql} LIKE ? ESCAPE '\\'`);
+    params.push(`%${term.replace(/[\\%_]/g, '\\$&')}%`);
+  }
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  // One extra row tells whether another page exists.
+  const { results } = await env.DB.prepare(
+    `SELECT id, name FROM videos ${where} ORDER BY id DESC LIMIT ${PAGE_SIZE + 1}`,
+  )
+    .bind(...params)
+    .all<{ id: number; name: string }>();
+
+  const videos = results.slice(0, PAGE_SIZE);
+  const nextCursor = results.length > PAGE_SIZE ? videos[videos.length - 1].id : null;
+  return json({ videos, nextCursor });
 }
 
 /** Admin endpoint: POST /videos saves a video's name and link. */
@@ -156,6 +256,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === '/login') return login(request, env);
   if (url.pathname === '/logout') return logout(request, env);
+  if (url.pathname === '/videos/search') return searchVideos(request, env);
   if (url.pathname !== '/users' && url.pathname !== '/videos') return fail(404, 'Not found');
   if (!(await isAuthorized(request, env))) return fail(401, 'Invalid admin key');
   if (url.pathname === '/videos') return addVideo(request, env);

@@ -210,6 +210,99 @@ test('adding a video needs the admin key and POST', async () => {
   assert.equal(get.status, 405);
 });
 
+async function viewer(email) {
+  const { code } = (await call('POST', email)).body.user;
+  const session = { email, code, deviceId: 'cccccccccccccccc' };
+  assert.equal((await login(session)).status, 200);
+  return session;
+}
+
+const search = (session, query, cursor) => post('/videos/search', { ...session, query, cursor });
+const names = (result) => result.body.videos.map((v) => v.name);
+
+test('lists videos page by page, newest first', async () => {
+  const session = await viewer('pages@example.com');
+  for (let i = 1; i <= 45; i++) {
+    await addVideo({ name: `Paging ${String(i).padStart(2, '0')}`, link: 'https://example.com/v' });
+  }
+  const seen = [];
+  let cursor;
+  const sizes = [];
+  do {
+    const page = await search(session, 'paging', cursor);
+    assert.equal(page.status, 200);
+    assert.deepEqual(Object.keys(page.body.videos[0]).sort(), ['id', 'name']); // no links
+    sizes.push(page.body.videos.length);
+    seen.push(...names(page));
+    cursor = page.body.nextCursor ?? undefined;
+  } while (cursor);
+  assert.deepEqual(sizes, [20, 20, 5]);
+  assert.equal(seen[0], 'Paging 45');
+  assert.equal(seen.at(-1), 'Paging 01');
+  assert.equal(new Set(seen).size, 45);
+
+  const all = await search(session, '');
+  assert.equal(all.body.videos.length, 20);
+  assert.notEqual(all.body.nextCursor, null);
+});
+
+test('search matches part of the name, including Arabic spelling variants', async () => {
+  const session = await viewer('arabic@example.com');
+  for (const name of [
+    'أحمد والقمر',
+    'مُحَمَّد',
+    'المدرسة الجديدة',
+    'مستشفى المدينة',
+    'مسؤول',
+    'Intro To CHESS',
+    '100% real',
+    'snake_case',
+  ]) {
+    await addVideo({ name, link: 'https://example.com/v' });
+  }
+  const finds = async (query) => names(await search(session, query));
+
+  assert.deepEqual(await finds('احمد'), ['أحمد والقمر']); // hamza on alef
+  assert.deepEqual(await finds('القمر'), ['أحمد والقمر']); // a later word
+  assert.deepEqual(await finds('محمد'), ['مُحَمَّد']); // diacritics in the name
+  assert.deepEqual(await finds('مُحمّد'), ['مُحَمَّد']); // diacritics in the search
+  assert.deepEqual(await finds('مدرسه'), ['المدرسة الجديدة']); // taa marbuta
+  assert.deepEqual(await finds('مستشفي'), ['مستشفى المدينة']); // alef maksura
+  assert.deepEqual(await finds('مسوول'), ['مسؤول']); // hamza on waw
+  assert.deepEqual(await finds('مـحـمـد'), ['مُحَمَّد']); // tatweel
+  assert.deepEqual(await finds('ا\u0654حمد'), ['أحمد والقمر']); // hamza typed separately
+  assert.deepEqual(await finds('chess'), ['Intro To CHESS']);
+  assert.deepEqual(await finds('  CHE '), ['Intro To CHESS']);
+  // % and _ are literal characters, not wildcards.
+  assert.deepEqual(await finds('%'), ['100% real']);
+  assert.deepEqual(await finds('_'), ['snake_case']);
+  assert.deepEqual(await finds('غير موجود'), []);
+});
+
+test('only a user logged in on this phone can list videos', async () => {
+  const session = await viewer('lister@example.com');
+  assert.equal((await search({ ...session, code: 'WRONGCODE' }, '')).status, 401);
+  assert.equal((await search({ ...session, deviceId: 'dddddddddddddddd' }, '')).status, 403);
+
+  await logout(session);
+  assert.equal((await search(session, '')).status, 403);
+  await login(session);
+  assert.equal((await search(session, '')).status, 200);
+
+  await call('DELETE', session.email);
+  assert.equal((await search(session, '')).status, 401);
+});
+
+test('rejects bad search requests', async () => {
+  const session = await viewer('bad-search@example.com');
+  assert.equal((await search(session, 'x'.repeat(101))).status, 400);
+  for (const cursor of [0, -1, 1.5, 'abc', '5']) {
+    assert.equal((await search(session, '', cursor)).status, 400, String(cursor));
+  }
+  const get = await worker.fetch('/videos/search');
+  assert.equal(get.status, 405);
+});
+
 test('stays locked while the key is still the placeholder', async () => {
   const placeholder = 'REPLACE_WITH_LONG_RANDOM_KEY';
   const unconfigured = await start(placeholder);
