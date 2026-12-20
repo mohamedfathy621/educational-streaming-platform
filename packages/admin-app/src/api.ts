@@ -11,6 +11,8 @@ export interface Video {
   createdAt: string;
 }
 
+import { serverMessage, t } from './i18n';
+
 const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
 const ADMIN_KEY = (process.env.EXPO_PUBLIC_ADMIN_KEY ?? '').trim();
 const TIMEOUT_MS = 15_000;
@@ -23,12 +25,12 @@ async function request<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  if (!isConfigured) throw new Error('The app is not connected to a server yet');
+  if (!isConfigured) throw new Error(t.notConnected);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response: Response;
-  let result: (T & { error?: string }) | null;
+  let result: (T & { code?: string; error?: string }) | null;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method,
@@ -38,12 +40,14 @@ async function request<T>(
     });
     result = await response.json().catch(() => null);
   } catch {
-    throw new Error('Could not reach the server. Check your connection and try again.');
+    throw new Error(t.networkError);
   } finally {
     clearTimeout(timer);
   }
   if (!response.ok || !result) {
-    throw new Error(result?.error ?? `Server error (${response.status})`);
+    throw new Error(
+      result?.error ? serverMessage(result.code, result.error) : t.serverError(response.status),
+    );
   }
   return result;
 }

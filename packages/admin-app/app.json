@@ -18,6 +18,9 @@
     },
     "platforms": [
       "android"
+    ],
+    "plugins": [
+      "expo-localization"
     ]
   }
 }

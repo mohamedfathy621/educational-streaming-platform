@@ -14,21 +14,14 @@ import {
 } from 'react-native';
 
 import { addVideo, deleteUser, findUser, isConfigured, registerUser, type User } from './src/api';
+import { t } from './src/i18n';
 
 type Mode = 'register' | 'search' | 'delete' | 'video';
 
-const MODES: Record<Mode, { tab: string; hint: string; button: string }> = {
-  register: {
-    tab: 'Register',
-    hint: 'Create a user and generate their code.',
-    button: 'Register user',
-  },
-  search: { tab: 'Search', hint: "Look up a user's code by email.", button: 'Search user' },
-  delete: { tab: 'Delete', hint: 'Permanently remove a user by email.', button: 'Delete user' },
-  video: { tab: 'Video', hint: 'Save a video name and link.', button: 'Add video' },
-};
+// The tabs, in order. Their text is in src/i18n.ts.
+const MODES: Mode[] = ['register', 'search', 'delete', 'video'];
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
+const errorText = (e: unknown) => (e instanceof Error ? e.message : t.somethingWrong);
 
 type Result =
   { kind: 'user'; title: string; user: User } | { kind: 'message'; text: string; isError: boolean };
@@ -36,11 +29,11 @@ type Result =
 function confirmDelete(email: string): Promise<boolean> {
   return new Promise((resolve) => {
     Alert.alert(
-      'Delete user?',
-      `${email} and their code will be permanently removed.`,
+      t.deleteTitle,
+      t.deleteMessage(email),
       [
-        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
-        { text: 'Delete', style: 'destructive', onPress: () => resolve(true) },
+        { text: t.cancel, style: 'cancel', onPress: () => resolve(false) },
+        { text: t.delete, style: 'destructive', onPress: () => resolve(true) },
       ],
       { cancelable: true, onDismiss: () => resolve(false) },
     );
@@ -53,11 +46,11 @@ function UserCard({ title, user }: { title: string; user: User }) {
   return (
     <View style={styles.card}>
       <Text style={styles.cardTitle}>{title}</Text>
-      <Text style={styles.label}>Email</Text>
+      <Text style={styles.label}>{t.email}</Text>
       <Text style={styles.value} selectable>
         {user.email}
       </Text>
-      <Text style={styles.label}>Code</Text>
+      <Text style={styles.label}>{t.code}</Text>
       <Text style={styles.code} selectable>
         {user.code}
       </Text>
@@ -66,7 +59,7 @@ function UserCard({ title, user }: { title: string; user: User }) {
         style={({ pressed }) => [styles.copyButton, pressed && styles.pressed]}
         onPress={async () => setCopied(await Clipboard.setStringAsync(user.code))}
       >
-        <Text style={styles.copyText}>{copied ? 'Copied' : 'Copy code'}</Text>
+        <Text style={styles.copyText}>{copied ? t.copied : t.copyCode}</Text>
       </Pressable>
     </View>
   );
@@ -131,7 +124,7 @@ function VideoForm({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) 
       const video = await addVideo(name.trim(), link.trim());
       setName('');
       setLink('');
-      setResult({ kind: 'message', text: `"${video.name}" was added.`, isError: false });
+      setResult({ kind: 'message', text: t.videoAdded(video.name), isError: false });
     } catch (error) {
       setResult({ kind: 'message', text: errorText(error), isError: true });
     } finally {
@@ -142,9 +135,9 @@ function VideoForm({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) 
   return (
     <>
       <View>
-        <Text style={styles.fieldLabel}>Video name</Text>
+        <Text style={styles.fieldLabel}>{t.videoName}</Text>
         <TextInput
-          accessibilityLabel="Video name"
+          accessibilityLabel={t.videoName}
           style={styles.input}
           value={name}
           onChangeText={setName}
@@ -156,10 +149,10 @@ function VideoForm({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) 
         />
       </View>
       <View>
-        <Text style={styles.fieldLabel}>Video link</Text>
+        <Text style={styles.fieldLabel}>{t.videoLink}</Text>
         <TextInput
           ref={linkInput}
-          accessibilityLabel="Video link"
+          accessibilityLabel={t.videoLink}
           style={styles.input}
           value={link}
           onChangeText={setLink}
@@ -173,7 +166,7 @@ function VideoForm({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) 
           onSubmitEditing={submit}
         />
       </View>
-      <SubmitButton label={MODES.video.button} busy={busy} disabled={disabled} onPress={submit} />
+      <SubmitButton label={t.buttons.video} busy={busy} disabled={disabled} onPress={submit} />
       <ResultMessage result={result} />
     </>
   );
@@ -203,13 +196,13 @@ function UserForm({
     setResult(null);
     try {
       if (mode === 'register') {
-        setResult({ kind: 'user', title: 'User registered', user: await registerUser(target) });
+        setResult({ kind: 'user', title: t.userRegistered, user: await registerUser(target) });
       } else if (mode === 'search') {
-        setResult({ kind: 'user', title: 'User found', user: await findUser(target) });
+        setResult({ kind: 'user', title: t.userFound, user: await findUser(target) });
       } else if (await confirmDelete(target)) {
         const deleted = await deleteUser(target);
         setEmail('');
-        setResult({ kind: 'message', text: `${deleted} was deleted.`, isError: false });
+        setResult({ kind: 'message', text: t.deleted(deleted), isError: false });
       }
     } catch (error) {
       setResult({ kind: 'message', text: errorText(error), isError: true });
@@ -221,7 +214,7 @@ function UserForm({
   return (
     <>
       <TextInput
-        accessibilityLabel="User email"
+        accessibilityLabel={t.userEmail}
         style={styles.input}
         value={email}
         onChangeText={setEmail}
@@ -235,7 +228,7 @@ function UserForm({
         onSubmitEditing={submit}
       />
       <SubmitButton
-        label={MODES[mode].button}
+        label={t.buttons[mode]}
         busy={busy}
         disabled={disabled}
         danger={mode === 'delete'}
@@ -257,17 +250,12 @@ export default function App() {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.heading}>Admin Panel</Text>
+        <Text style={styles.heading}>{t.heading}</Text>
 
-        {!isConfigured && (
-          <Text style={[styles.message, styles.warning]}>
-            Not connected: set the Worker URL and admin key in packages/admin-app/.env, then rebuild
-            the app.
-          </Text>
-        )}
+        {!isConfigured && <Text style={[styles.message, styles.warning]}>{t.notConfigured}</Text>}
 
         <View style={styles.tabs} accessibilityRole="tablist">
-          {(Object.keys(MODES) as Mode[]).map((key) => (
+          {MODES.map((key) => (
             <Pressable
               key={key}
               accessibilityRole="tab"
@@ -277,13 +265,13 @@ export default function App() {
               onPress={() => setMode(key)}
             >
               <Text style={[styles.tabText, key === mode && styles.tabTextActive]}>
-                {MODES[key].tab}
+                {t.tabs[key]}
               </Text>
             </Pressable>
           ))}
         </View>
 
-        <Text style={styles.hint}>{MODES[mode].hint}</Text>
+        <Text style={styles.hint}>{t.hints[mode]}</Text>
         {mode === 'video' ? (
           <VideoForm busy={busy} setBusy={setBusy} />
         ) : (
@@ -302,19 +290,27 @@ export default function App() {
   );
 }
 
+// textAlign: 'left' means "start": React Native turns it to the right in Arabic.
 const styles = StyleSheet.create({
   // The app draws edge to edge, so keep content clear of the system bars.
   screen: { flex: 1, backgroundColor: '#F4F6F9', paddingTop: NativeStatusBar.currentHeight ?? 24 },
   content: { padding: 20, paddingBottom: 64, gap: 16 },
-  heading: { fontSize: 28, fontWeight: '700', color: '#141B26' },
+  heading: { textAlign: 'left', fontSize: 28, fontWeight: '700', color: '#141B26' },
   tabs: { flexDirection: 'row', backgroundColor: '#E1E6ED', borderRadius: 12, padding: 4 },
   tab: { flex: 1, minHeight: 44, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   tabActive: { backgroundColor: '#fff' },
   tabText: { fontSize: 15, fontWeight: '500', color: '#4A5566' },
   tabTextActive: { color: '#141B26', fontWeight: '700' },
-  hint: { fontSize: 15, color: '#4A5566' },
-  fieldLabel: { marginBottom: 6, fontSize: 14, fontWeight: '600', color: '#141B26' },
+  hint: { textAlign: 'left', fontSize: 15, color: '#4A5566' },
+  fieldLabel: {
+    textAlign: 'left',
+    marginBottom: 6,
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#141B26',
+  },
   input: {
+    textAlign: 'left',
     minHeight: 52,
     borderWidth: 1,
     borderColor: '#C3CBD7',
@@ -336,10 +332,16 @@ const styles = StyleSheet.create({
   buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
   pressed: { opacity: 0.8 },
   card: { backgroundColor: '#fff', borderRadius: 12, padding: 20 },
-  cardTitle: { fontSize: 17, fontWeight: '700', color: '#141B26' },
-  label: { marginTop: 14, fontSize: 13, color: '#5B6676' },
-  value: { fontSize: 16, color: '#141B26' },
-  code: { fontSize: 28, fontFamily: 'monospace', letterSpacing: 3, color: '#141B26' },
+  cardTitle: { textAlign: 'left', fontSize: 17, fontWeight: '700', color: '#141B26' },
+  label: { textAlign: 'left', marginTop: 14, fontSize: 13, color: '#5B6676' },
+  value: { textAlign: 'left', fontSize: 16, color: '#141B26' },
+  code: {
+    textAlign: 'left',
+    fontSize: 28,
+    fontFamily: 'monospace',
+    letterSpacing: 3,
+    color: '#141B26',
+  },
   copyButton: {
     marginTop: 16,
     minHeight: 48,
@@ -350,7 +352,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   copyText: { color: '#1F5FD0', fontSize: 15, fontWeight: '600' },
-  message: { borderRadius: 12, padding: 16, fontSize: 15, lineHeight: 21, overflow: 'hidden' },
+  message: {
+    textAlign: 'left',
+    borderRadius: 12,
+    padding: 16,
+    fontSize: 15,
+    lineHeight: 21,
+    overflow: 'hidden',
+  },
   error: { backgroundColor: '#FDE8E6', color: '#8A1C12' },
   success: { backgroundColor: '#DFF5E7', color: '#12552D' },
   warning: { backgroundColor: '#FFF1D6', color: '#6B4300' },
