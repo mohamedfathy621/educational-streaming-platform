@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
+import { type ComponentRef, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -13,9 +13,9 @@ import {
   View,
 } from 'react-native';
 
-import { deleteUser, findUser, isConfigured, registerUser, type User } from './src/api';
+import { addVideo, deleteUser, findUser, isConfigured, registerUser, type User } from './src/api';
 
-type Mode = 'register' | 'search' | 'delete';
+type Mode = 'register' | 'search' | 'delete' | 'video';
 
 const MODES: Record<Mode, { tab: string; hint: string; button: string }> = {
   register: {
@@ -25,7 +25,10 @@ const MODES: Record<Mode, { tab: string; hint: string; button: string }> = {
   },
   search: { tab: 'Search', hint: "Look up a user's code by email.", button: 'Search user' },
   delete: { tab: 'Delete', hint: 'Permanently remove a user by email.', button: 'Delete user' },
+  video: { tab: 'Video', hint: 'Save a video name and link.', button: 'Add video' },
 };
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
 type Result =
   { kind: 'user'; title: string; user: User } | { kind: 'message'; text: string; isError: boolean };
@@ -69,10 +72,126 @@ function UserCard({ title, user }: { title: string; user: User }) {
   );
 }
 
-export default function App() {
-  const [mode, setMode] = useState<Mode>('register');
-  const [email, setEmail] = useState('');
-  const [busy, setBusy] = useState(false);
+function ResultMessage({ result }: { result: Result | null }) {
+  if (result?.kind !== 'message') return null;
+  return (
+    <Text
+      accessibilityLiveRegion="polite"
+      style={[styles.message, result.isError ? styles.error : styles.success]}
+    >
+      {result.text}
+    </Text>
+  );
+}
+
+function SubmitButton({
+  label,
+  busy,
+  disabled,
+  danger = false,
+  onPress,
+}: {
+  label: string;
+  busy: boolean;
+  disabled: boolean;
+  danger?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled, busy }}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.button,
+        danger && styles.buttonDanger,
+        pressed && styles.pressed,
+        disabled && styles.buttonDisabled,
+      ]}
+      onPress={onPress}
+    >
+      {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{label}</Text>}
+    </Pressable>
+  );
+}
+
+function VideoForm({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) => void }) {
+  const [name, setName] = useState('');
+  const [link, setLink] = useState('');
+  const [result, setResult] = useState<Result | null>(null);
+  const linkInput = useRef<ComponentRef<typeof TextInput>>(null);
+
+  const disabled = busy || name.trim() === '' || link.trim() === '';
+
+  async function submit() {
+    if (disabled) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const video = await addVideo(name.trim(), link.trim());
+      setName('');
+      setLink('');
+      setResult({ kind: 'message', text: `"${video.name}" was added.`, isError: false });
+    } catch (error) {
+      setResult({ kind: 'message', text: errorText(error), isError: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <View>
+        <Text style={styles.fieldLabel}>Video name</Text>
+        <TextInput
+          accessibilityLabel="Video name"
+          style={styles.input}
+          value={name}
+          onChangeText={setName}
+          editable={!busy}
+          maxLength={200}
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => linkInput.current?.focus()}
+        />
+      </View>
+      <View>
+        <Text style={styles.fieldLabel}>Video link</Text>
+        <TextInput
+          ref={linkInput}
+          accessibilityLabel="Video link"
+          style={styles.input}
+          value={link}
+          onChangeText={setLink}
+          editable={!busy}
+          placeholder="https://"
+          placeholderTextColor="#7A8494"
+          keyboardType="url"
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="done"
+          onSubmitEditing={submit}
+        />
+      </View>
+      <SubmitButton label={MODES.video.button} busy={busy} disabled={disabled} onPress={submit} />
+      <ResultMessage result={result} />
+    </>
+  );
+}
+
+function UserForm({
+  mode,
+  email,
+  setEmail,
+  busy,
+  setBusy,
+}: {
+  mode: Exclude<Mode, 'video'>;
+  email: string;
+  setEmail: (email: string) => void;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+}) {
   const [result, setResult] = useState<Result | null>(null);
 
   const target = email.trim().toLowerCase();
@@ -93,12 +212,46 @@ export default function App() {
         setResult({ kind: 'message', text: `${deleted} was deleted.`, isError: false });
       }
     } catch (error) {
-      const text = error instanceof Error ? error.message : 'Something went wrong';
-      setResult({ kind: 'message', text, isError: true });
+      setResult({ kind: 'message', text: errorText(error), isError: true });
     } finally {
       setBusy(false);
     }
   }
+
+  return (
+    <>
+      <TextInput
+        accessibilityLabel="User email"
+        style={styles.input}
+        value={email}
+        onChangeText={setEmail}
+        editable={!busy}
+        placeholder="user@example.com"
+        placeholderTextColor="#7A8494"
+        keyboardType="email-address"
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="done"
+        onSubmitEditing={submit}
+      />
+      <SubmitButton
+        label={MODES[mode].button}
+        busy={busy}
+        disabled={disabled}
+        danger={mode === 'delete'}
+        onPress={submit}
+      />
+      {result?.kind === 'user' && <UserCard title={result.title} user={result.user} />}
+      <ResultMessage result={result} />
+    </>
+  );
+}
+
+export default function App() {
+  const [mode, setMode] = useState<Mode>('register');
+  const [busy, setBusy] = useState(false);
+  // Kept when switching user tabs, so a user can be searched and then deleted.
+  const [email, setEmail] = useState('');
 
   return (
     <View style={styles.screen}>
@@ -121,10 +274,7 @@ export default function App() {
               accessibilityState={{ selected: key === mode, disabled: busy }}
               disabled={busy}
               style={[styles.tab, key === mode && styles.tabActive]}
-              onPress={() => {
-                setMode(key);
-                setResult(null);
-              }}
+              onPress={() => setMode(key)}
             >
               <Text style={[styles.tabText, key === mode && styles.tabTextActive]}>
                 {MODES[key].tab}
@@ -134,47 +284,18 @@ export default function App() {
         </View>
 
         <Text style={styles.hint}>{MODES[mode].hint}</Text>
-        <TextInput
-          accessibilityLabel="User email"
-          style={styles.input}
-          value={email}
-          onChangeText={setEmail}
-          editable={!busy}
-          placeholder="user@example.com"
-          placeholderTextColor="#7A8494"
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          onSubmitEditing={submit}
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled, busy }}
-          disabled={disabled}
-          style={({ pressed }) => [
-            styles.button,
-            mode === 'delete' && styles.buttonDanger,
-            pressed && styles.pressed,
-            disabled && styles.buttonDisabled,
-          ]}
-          onPress={submit}
-        >
-          {busy ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.buttonText}>{MODES[mode].button}</Text>
-          )}
-        </Pressable>
-
-        {result?.kind === 'user' && <UserCard title={result.title} user={result.user} />}
-        {result?.kind === 'message' && (
-          <Text
-            accessibilityLiveRegion="polite"
-            style={[styles.message, result.isError ? styles.error : styles.success]}
-          >
-            {result.text}
-          </Text>
+        {mode === 'video' ? (
+          <VideoForm busy={busy} setBusy={setBusy} />
+        ) : (
+          // key: each tab starts without the previous tab's result.
+          <UserForm
+            key={mode}
+            mode={mode}
+            email={email}
+            setEmail={setEmail}
+            busy={busy}
+            setBusy={setBusy}
+          />
         )}
       </ScrollView>
     </View>
@@ -192,6 +313,7 @@ const styles = StyleSheet.create({
   tabText: { fontSize: 15, fontWeight: '500', color: '#4A5566' },
   tabTextActive: { color: '#141B26', fontWeight: '700' },
   hint: { fontSize: 15, color: '#4A5566' },
+  fieldLabel: { marginBottom: 6, fontSize: 14, fontWeight: '600', color: '#141B26' },
   input: {
     minHeight: 52,
     borderWidth: 1,
