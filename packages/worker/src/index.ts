@@ -1,4 +1,6 @@
-interface Env {
+import { type B2Env, fetchFromB2, isB2Configured, objectKeyFromLink } from './b2';
+
+interface Env extends B2Env {
   DB: D1Database;
   ADMIN_KEY?: string;
 }
@@ -76,15 +78,37 @@ async function readCredentials(
 
   const parsed = await request.json<unknown>().catch(() => null);
   const body: Body = parsed !== null && typeof parsed === 'object' ? (parsed as Body) : {};
-  const email = normalizeEmail(body.email);
-  const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
-  const deviceId = body.deviceId;
+  const credentials = parseCredentials(body.email, body.code, body.deviceId);
+  return credentials instanceof Response ? credentials : { credentials, body };
+}
+
+function parseCredentials(
+  rawEmail: unknown,
+  rawCode: unknown,
+  deviceId: unknown,
+): Credentials | Response {
+  const email = normalizeEmail(rawEmail);
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
   if (!email) return fail(400, 'Enter a valid email address');
   if (!code) return fail(400, 'Enter your code');
   if (typeof deviceId !== 'string' || !/^[\w-]{8,64}$/.test(deviceId)) {
     return fail(400, 'This device could not be identified');
   }
-  return { credentials: { email, code, deviceId }, body };
+  return { email, code, deviceId };
+}
+
+/** Returns an error response unless the user is logged in on this phone. */
+async function refuseUnlessLoggedIn(env: Env, credentials: Credentials): Promise<Response | null> {
+  const user = await env.DB.prepare(
+    'SELECT device_id AS deviceId FROM users WHERE email = ? AND code = ?',
+  )
+    .bind(credentials.email, credentials.code)
+    .first<{ deviceId: string | null }>();
+  if (!user) return fail(401, 'Wrong email or code');
+  if (user.deviceId !== credentials.deviceId) {
+    return fail(403, 'This account is already in use on another device');
+  }
+  return null;
 }
 
 /** Public endpoint. The first successful login links the account to that phone. */
@@ -186,16 +210,8 @@ async function searchVideos(request: Request, env: Env): Promise<Response> {
     return fail(400, 'Invalid page');
   }
 
-  // Only a user who is logged in on this phone may list videos.
-  const user = await env.DB.prepare(
-    'SELECT device_id AS deviceId FROM users WHERE email = ? AND code = ?',
-  )
-    .bind(credentials.email, credentials.code)
-    .first<{ deviceId: string | null }>();
-  if (!user) return fail(401, 'Wrong email or code');
-  if (user.deviceId !== credentials.deviceId) {
-    return fail(403, 'This account is already in use on another device');
-  }
+  const refusal = await refuseUnlessLoggedIn(env, credentials);
+  if (refusal) return refusal;
 
   const conditions: string[] = [];
   const params: (string | number)[] = [];
@@ -219,6 +235,64 @@ async function searchVideos(request: Request, env: Env): Promise<Response> {
   const videos = results.slice(0, PAGE_SIZE);
   const nextCursor = results.length > PAGE_SIZE ? videos[videos.length - 1].id : null;
   return json({ videos, nextCursor });
+}
+
+// Response headers from storage that the video player needs, mostly for seeking.
+const STREAM_HEADERS = [
+  'Content-Type',
+  'Content-Length',
+  'Content-Range',
+  'Accept-Ranges',
+  'ETag',
+  'Last-Modified',
+];
+
+/**
+ * User endpoint: GET /videos/:id/stream plays a video from the private bucket. The
+ * player sends the login in X-User-* headers on every request, and seeking sends a
+ * Range header, which is passed on so only the needed part is downloaded.
+ */
+async function streamVideo(request: Request, env: Env, id: number): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return fail(405, 'Method not allowed');
+  }
+  const credentials = parseCredentials(
+    request.headers.get('X-User-Email'),
+    request.headers.get('X-User-Code'),
+    request.headers.get('X-Device-Id'),
+  );
+  if (credentials instanceof Response) return credentials;
+  const refusal = await refuseUnlessLoggedIn(env, credentials);
+  if (refusal) return refusal;
+
+  const video = await env.DB.prepare('SELECT link FROM videos WHERE id = ?')
+    .bind(id)
+    .first<{ link: string }>();
+  if (!video) return fail(404, 'No video with this id');
+  if (!isB2Configured(env)) return fail(503, 'Video storage is not set up yet');
+  const key = objectKeyFromLink(video.link, env.B2_BUCKET as string);
+  if (!key) return fail(422, "This video's link is not a file in the Backblaze bucket");
+
+  const stored = await fetchFromB2(
+    env as Required<Env>,
+    key,
+    request.method,
+    request.headers.get('Range'),
+  );
+  if (stored.status === 404) return fail(404, 'The video file is missing from storage');
+  if (![200, 206, 304, 416].includes(stored.status)) {
+    console.error('Storage error', stored.status, await stored.text().catch(() => ''));
+    return fail(502, 'Video storage error');
+  }
+  const headers = new Headers({ 'Cache-Control': 'private, no-store' });
+  for (const name of STREAM_HEADERS) {
+    const value = stored.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new Response(request.method === 'HEAD' ? null : stored.body, {
+    status: stored.status,
+    headers,
+  });
 }
 
 /** Admin endpoint: POST /videos saves a video's name and link. */
@@ -257,6 +331,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/login') return login(request, env);
   if (url.pathname === '/logout') return logout(request, env);
   if (url.pathname === '/videos/search') return searchVideos(request, env);
+  const stream = url.pathname.match(/^\/videos\/([1-9]\d{0,15})\/stream$/);
+  if (stream) return streamVideo(request, env, Number(stream[1]));
   if (url.pathname !== '/users' && url.pathname !== '/videos') return fail(404, 'Not found');
   if (!(await isAuthorized(request, env))) return fail(401, 'Invalid admin key');
   if (url.pathname === '/videos') return addVideo(request, env);

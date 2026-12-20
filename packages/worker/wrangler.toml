@@ -9,7 +9,13 @@ database_name = "streaming-app"
 database_id = "e660332b-0b47-4ed1-afc8-db2e952701bd"
 migrations_dir = "migrations"
 
-# ADMIN_KEY is a secret, so it is not set here.
-# Production: npx wrangler secret put ADMIN_KEY
+[vars]
+# Backblaze B2: the "Endpoint" shown on the bucket's page, with https:// in front.
+B2_S3_ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
+B2_BUCKET = "kyocera-streaming-app"
+
+# ADMIN_KEY, B2_KEY_ID and B2_APPLICATION_KEY are secrets, so they are not set here.
+# Production: npx wrangler secret put ADMIN_KEY (and the same for the other two)
 # Local dev:  copy .dev.vars.example to .dev.vars
+
 

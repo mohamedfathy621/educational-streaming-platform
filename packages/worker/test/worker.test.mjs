@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -12,10 +13,36 @@ const EMAIL = 'person@example.com';
 const dir = mkdtempSync(join(tmpdir(), 'worker-test-'));
 let worker;
 
-const start = (ADMIN_KEY) =>
+// A stand-in for Backblaze B2's S3 interface. It serves FILES and records each request.
+const FILE = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+const FILES = new Map([
+  ['test-bucket/folder/my video.mp4', FILE],
+  ['test-bucket/فيلم.mp4', FILE],
+]);
+const storageRequests = [];
+const storage = createServer((req, res) => {
+  const key = decodeURIComponent(new URL(req.url, 'http://x').pathname.slice(1));
+  storageRequests.push({ method: req.method, key, headers: req.headers });
+  if (key === 'test-bucket/forbidden.mp4') return res.writeHead(403).end('<Error/>');
+  const file = FILES.get(key);
+  if (!file) return res.writeHead(404).end('<Error/>');
+  const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+  const start = range ? Number(range[1]) : 0;
+  const end = range && range[2] ? Number(range[2]) : file.length - 1;
+  res.writeHead(range ? 206 : 200, {
+    'Content-Type': 'video/mp4',
+    'Content-Length': end - start + 1,
+    'Accept-Ranges': 'bytes',
+    ...(range && { 'Content-Range': `bytes ${start}-${end}/${file.length}` }),
+    'x-amz-request-id': 'not-passed-on',
+  });
+  res.end(req.method === 'HEAD' ? undefined : file.subarray(start, end + 1));
+});
+
+const start = (ADMIN_KEY, storageVars = {}) =>
   unstable_dev('src/index.ts', {
     config: 'wrangler.toml',
-    vars: { ADMIN_KEY },
+    vars: { ADMIN_KEY, ...storageVars },
     persistTo: dir,
     logLevel: 'error',
     experimental: { disableExperimentalWarning: true },
@@ -47,11 +74,18 @@ before(async () => {
     env: { ...process.env, CI: '1' },
     stdio: 'pipe',
   });
-  worker = await start(KEY);
+  await new Promise((resolve) => storage.listen(0, '127.0.0.1', resolve));
+  worker = await start(KEY, {
+    B2_S3_ENDPOINT: `http://127.0.0.1:${storage.address().port}`,
+    B2_BUCKET: 'test-bucket',
+    B2_KEY_ID: 'test-key-id',
+    B2_APPLICATION_KEY: 'test-application-key',
+  });
 });
 
 after(async () => {
   await worker?.stop();
+  storage.close();
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
@@ -301,6 +335,107 @@ test('rejects bad search requests', async () => {
   }
   const get = await worker.fetch('/videos/search');
   assert.equal(get.status, 405);
+});
+
+function stream(id, session, extraHeaders = {}, method = 'GET', target = worker) {
+  return target.fetch(`/videos/${id}/stream`, {
+    method,
+    headers: {
+      ...(session && {
+        'X-User-Email': session.email,
+        'X-User-Code': session.code,
+        'X-Device-Id': session.deviceId,
+      }),
+      ...extraHeaders,
+    },
+  });
+}
+
+const FRIENDLY_LINK = 'https://f003.backblazeb2.com/file/test-bucket/folder/my+video.mp4';
+const videoWithLink = async (link) =>
+  (await addVideo({ name: `Stream ${Math.random()}`, link })).body.video.id;
+
+test('streams a video from the bucket, passing the Range on for seeking', async () => {
+  const session = await viewer('stream@example.com');
+  // A "Friendly URL", where Backblaze writes spaces as +.
+  const id = await videoWithLink(FRIENDLY_LINK);
+
+  storageRequests.length = 0;
+  const part = await stream(id, session, { Range: 'bytes=10-19' });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('Content-Range'), 'bytes 10-19/1000');
+  assert.equal(part.headers.get('Content-Length'), '10');
+  assert.equal(part.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(part.headers.get('Content-Type'), 'video/mp4');
+  assert.equal(part.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(part.headers.get('x-amz-request-id'), null);
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()), FILE.subarray(10, 20));
+
+  assert.equal(storageRequests.length, 1);
+  const [sent] = storageRequests;
+  assert.equal(sent.key, 'test-bucket/folder/my video.mp4');
+  assert.equal(sent.headers.range, 'bytes=10-19');
+  assert.match(sent.headers.authorization, /^AWS4-HMAC-SHA256 Credential=test-key-id\//);
+
+  const whole = await stream(id, session);
+  assert.equal(whole.status, 200);
+  assert.equal((await whole.arrayBuffer()).byteLength, 1000);
+
+  const head = await stream(id, session, {}, 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), '1000');
+});
+
+test('accepts both forms of S3 link, with an Arabic file name', async () => {
+  const session = await viewer('s3-links@example.com');
+  const name = encodeURIComponent('فيلم.mp4');
+  for (const link of [
+    `https://test-bucket.s3.us-west-004.backblazeb2.com/${name}`,
+    `https://s3.us-west-004.backblazeb2.com/test-bucket/${name}`,
+  ]) {
+    const response = await stream(await videoWithLink(link), session, { Range: 'bytes=0-0' });
+    assert.equal(response.status, 206, link);
+    await response.arrayBuffer();
+  }
+});
+
+test('only a user logged in on this phone can stream, and storage is never asked otherwise', async () => {
+  const session = await viewer('stream-guard@example.com');
+  const id = await videoWithLink(FRIENDLY_LINK);
+  storageRequests.length = 0;
+
+  assert.equal((await stream(id, null)).status, 400);
+  assert.equal((await stream(id, { ...session, code: 'WRONGCODE' })).status, 401);
+  assert.equal((await stream(id, { ...session, deviceId: 'dddddddddddddddd' })).status, 403);
+  await logout(session);
+  assert.equal((await stream(id, session)).status, 403);
+  assert.equal(storageRequests.length, 0);
+});
+
+test('reports videos that cannot be streamed', async () => {
+  const session = await viewer('stream-errors@example.com');
+  const status = async (id, method) => (await stream(id, session, {}, method)).status;
+
+  assert.equal(await status(999999), 404); // no such video
+  assert.equal(await status(await videoWithLink('https://example.com/a.mp4')), 422);
+  const otherBucket = 'https://f003.backblazeb2.com/file/other-bucket/a.mp4';
+  assert.equal(await status(await videoWithLink(otherBucket)), 422);
+  const missing = 'https://f003.backblazeb2.com/file/test-bucket/missing.mp4';
+  assert.equal(await status(await videoWithLink(missing)), 404);
+  const forbidden = 'https://f003.backblazeb2.com/file/test-bucket/forbidden.mp4';
+  assert.equal(await status(await videoWithLink(forbidden)), 502);
+  assert.equal(await status(1, 'POST'), 405);
+});
+
+test('streaming waits until storage is configured', async () => {
+  const unconfigured = await start(KEY);
+  try {
+    const session = await viewer('unconfigured@example.com');
+    const id = await videoWithLink(FRIENDLY_LINK);
+    assert.equal((await stream(id, session, {}, 'GET', unconfigured)).status, 503);
+  } finally {
+    await unconfigured.stop();
+  }
 });
 
 test('stays locked while the key is still the placeholder', async () => {

@@ -6,7 +6,7 @@ npm-workspaces monorepo. Packages live in `packages/`.
 | --- | --- |
 | `packages/admin-app` | Streaming App Admin Panel: Expo / React Native Android app |
 | `packages/user-app` | Streaming App: the Android app given to users |
-| `packages/worker` | Cloudflare Worker that stores users and videos in a D1 database |
+| `packages/worker` | Cloudflare Worker that stores users and videos in a D1 database and streams videos from Backblaze B2 |
 
 ## Requirements
 
@@ -67,6 +67,18 @@ For the user app, copy `packages/user-app/.env.example` to `.env` and fill in th
 
 When the Worker changes, run `npm run db:migrate:remote` and then `npm run deploy` from `packages/worker`.
 
+### Video storage (Backblaze B2)
+
+Videos live in a **private** B2 bucket. The app never gets a storage link: it plays `/videos/:id/stream` from the Worker, which checks the user's login on every request and fetches the file from B2 with a read-only key.
+
+1. In Backblaze, open **Application Keys**, choose **Add a New Application Key**, allow access to your bucket only, and choose **Read Only**. Copy the **keyID** and **applicationKey**; the second one is shown only once.
+2. In `packages/worker/wrangler.toml`, set `B2_BUCKET` to the bucket name and `B2_S3_ENDPOINT` to the bucket's **Endpoint** with `https://` in front, for example `https://s3.us-west-004.backblazeb2.com`.
+3. From `packages/worker`, run `npx wrangler secret put B2_KEY_ID` and `npx wrangler secret put B2_APPLICATION_KEY`, then `npm run deploy`.
+
+To add a video, upload it to the bucket, copy its **Friendly URL** or **S3 URL** from the file's details in Backblaze, and paste that as the video link in the admin panel.
+
+Upload MP4 files (H.264 video, AAC audio) saved with "fast start" (HandBrake calls it "Web Optimized"). B2 serves the file as it is, so other formats may not play, and files without fast start are slow to start and seek.
+
 ### One phone per account
 
 The first successful login stores the phone's Android ID in `users.device_id`. Later logins from any other phone are refused. Logging out in the app clears `device_id`, so the same email and code then work on another phone.
@@ -89,6 +101,7 @@ Every `/users` and `/videos` request needs `Authorization: Bearer <ADMIN_KEY>`.
 | `POST /videos` with `{"name", "link"}` | Saves the video and returns it. The link must start with `http://` or `https://` |
 | `POST /login` with `{"email", "code", "deviceId"}` | No admin key. Links the phone on first login. 401 if the email or code is wrong, 403 if linked to another phone |
 | `POST /logout` with the same body | No admin key. Unlinks the phone if it is the linked one |
+| `GET /videos/:id/stream` with headers `X-User-Email`, `X-User-Code`, `X-Device-Id` | No admin key; needs a user logged in on that phone. Streams the file from B2 and supports `Range` for seeking. 422 if the link is not a file in the bucket, 503 until B2 is configured |
 | `POST /videos/search` with the same body plus optional `query` and `cursor` | No admin key; needs a user logged in on that phone. Returns 20 videos, newest first, as `{videos: [{id, name}], nextCursor}`. Pass `nextCursor` back for the next page; it is `null` on the last page |
 
 Video search matches any part of the name, ignoring case for A to Z. For Arabic it also ignores diacritics (tashkeel) and tatweel, and treats أ إ آ ٱ as ا, ة as ه, ى as ي, ؤ as و and ئ as ي. For example, `احمد` finds `أحمد`.
