@@ -1,12 +1,52 @@
-# Streaming App
+# Educational Streaming Platform
+
+A private video platform for teaching. Students watch course videos in an Android app, and the admin manages students and the video library from an admin app on their own phone. Arabic and English are both supported.
+
+## Features
+
+**Student app**
+
+- Join with an email and an access code given by the admin.
+- One phone per account. Logging out frees the account for another phone.
+- Browse the video library, newest first, and search by any part of a title. Arabic search ignores diacritics and common spelling variants, so `احمد` finds `أحمد`.
+- Watch videos in fullscreen. Videos stream from private storage, and every request checks the student's access, so removing a student cuts them off.
+- Arabic or English, following the phone's language, with a right-to-left layout in Arabic.
+
+**Admin app**
+
+- Register students, each with a generated access code. Look up or delete a student by email.
+- Add videos by title and storage link.
+- Arabic or English, following the phone's language.
+
+## Planned
+
+- **Payments:** students pay to join or to unlock access. Not built yet.
+
+## How it works
+
+```
+Student app ──┐                                  ┌── Cloudflare D1 (students, videos)
+              ├── Cloudflare Worker (the API) ───┤
+Admin app ────┘                                  └── Backblaze B2 (private video files)
+```
+
+- The apps talk only to the Worker. Neither app has storage or database credentials.
+- The Worker checks each student's email, access code and phone on every request, including each part of a video as it streams.
+- Videos are served from a private B2 bucket through the Worker, so no shareable video link ever reaches a student.
+
+## Scaling
+
+Every part is serverless, so there are no servers to run or resize. The project runs on free tiers to start. For more students or more video, upgrade the existing services to their paid plans: Cloudflare Workers and D1 for more requests and data, and Backblaze B2 for more storage. Neither the apps nor the code need to change.
+
+## Packages
 
 npm-workspaces monorepo. Packages live in `packages/`.
 
 | Package | What it is |
 | --- | --- |
-| `packages/admin-app` | Streaming App Admin Panel: Expo / React Native Android app |
-| `packages/user-app` | Streaming App: the Android app given to users |
-| `packages/worker` | Cloudflare Worker that stores users and videos in a D1 database and streams videos from Backblaze B2 |
+| `packages/admin-app` | Admin app: Expo / React Native Android app |
+| `packages/user-app` | Student app: Expo / React Native Android app |
+| `packages/worker` | Cloudflare Worker that stores students and videos in a D1 database and streams videos from Backblaze B2 |
 
 ## Requirements
 
