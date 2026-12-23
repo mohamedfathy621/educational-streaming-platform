@@ -1,4 +1,12 @@
-import { type B2Env, fetchFromB2, isB2Configured, objectKeyFromLink } from './b2';
+import {
+  type B2Env,
+  deleteFromB2,
+  fetchFromB2,
+  isB2Configured,
+  linkForKey,
+  objectKeyFromLink,
+  signUpload,
+} from './b2';
 
 interface Env extends B2Env {
   DB: D1Database;
@@ -24,6 +32,18 @@ const MAX_NAME_LENGTH = 200;
 const MAX_LINK_LENGTH = 2048;
 const PAGE_SIZE = 20;
 const MAX_QUERY_LENGTH = 100;
+
+// The largest file B2 accepts in a single upload.
+const MAX_UPLOAD_BYTES = 5_000_000_000;
+// The link only has to be valid when the upload starts, not until it finishes.
+const UPLOAD_LINK_SECONDS = 60 * 60;
+const VIDEO_TYPES: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+};
 
 // 32 characters, without the easily confused 0/O and 1/I.
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -80,6 +100,10 @@ const ERRORS = {
   invalid_admin_key: 'Invalid admin key',
   email_taken: 'This email is already registered',
   user_not_found: 'No user with this email',
+  storage_denied: 'The Backblaze key is not allowed to do this. It needs Read and Write access',
+  unsupported_video: 'Choose an MP4, M4V, MOV, WebM or MKV video',
+  invalid_file_size: 'The file is empty or its size is unknown',
+  file_too_large: 'The video can be at most 5 GB',
   server_error: 'Server error',
   query_too_long: `Search can be at most ${MAX_QUERY_LENGTH} characters`,
   name_too_long: `The name can be at most ${MAX_NAME_LENGTH} characters`,
@@ -222,23 +246,25 @@ const searchableNameSql = [
   ...SEARCH_FOLDS,
 ].reduce((sql, [from, to]) => `replace(${sql}, '${from}', '${to}')`, 'lower(name)');
 
-/** User endpoint: one page of videos, newest first, optionally filtered by part of the name. */
+/** User endpoint: one page of videos for a user logged in on this phone. */
 async function searchVideos(request: Request, env: Env): Promise<Response> {
   const read = await readCredentials(request);
   if (read instanceof Response) return read;
   const { credentials, body } = read;
 
-  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  const refusal = await refuseUnlessLoggedIn(env, credentials);
+  return refusal ?? listVideos(env, body.query, body.cursor ?? null);
+}
+
+/** One page of videos, newest first, optionally filtered by part of the name. */
+async function listVideos(env: Env, rawQuery: unknown, cursor: unknown): Promise<Response> {
+  const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
   if (query.length > MAX_QUERY_LENGTH) {
     return fail(400, 'query_too_long');
   }
-  const cursor = body.cursor ?? null;
   if (cursor !== null && !(Number.isSafeInteger(cursor) && (cursor as number) > 0)) {
     return fail(400, 'invalid_page');
   }
-
-  const refusal = await refuseUnlessLoggedIn(env, credentials);
-  if (refusal) return refusal;
 
   const conditions: string[] = [];
   const params: (string | number)[] = [];
@@ -297,7 +323,7 @@ async function streamVideo(request: Request, env: Env, id: number): Promise<Resp
     .first<{ link: string }>();
   if (!video) return fail(404, 'video_not_found');
   if (!isB2Configured(env)) return fail(503, 'storage_not_configured');
-  const key = objectKeyFromLink(video.link, env.B2_BUCKET as string);
+  const key = objectKeyFromLink(video.link, env);
   if (!key) return fail(422, 'link_not_in_bucket');
 
   const stored = await fetchFromB2(
@@ -322,17 +348,108 @@ async function streamVideo(request: Request, env: Env, id: number): Promise<Resp
   });
 }
 
-/** Admin endpoint: POST /videos saves a video's name and link. */
-async function addVideo(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'POST') return fail(405, 'method_not_allowed');
-
-  const body = await request.json<{ name?: unknown; link?: unknown } | null>().catch(() => null);
-  const name = typeof body?.name === 'string' ? body.name.trim() : '';
-  const link = typeof body?.link === 'string' ? body.link.trim() : '';
+function parseVideoName(value: unknown): string | Response {
+  const name = typeof value === 'string' ? value.trim() : '';
   if (!name) return fail(400, 'missing_name');
-  if (name.length > MAX_NAME_LENGTH) {
-    return fail(400, 'name_too_long');
+  return name.length > MAX_NAME_LENGTH ? fail(400, 'name_too_long') : name;
+}
+
+/** Admin endpoints for videos. The caller has already checked the admin key. */
+async function handleVideos(request: Request, env: Env, url: URL): Promise<Response> {
+  if (url.pathname === '/videos') {
+    if (request.method === 'POST') return addVideo(request, env);
+    if (request.method !== 'GET') return fail(405, 'method_not_allowed');
+    const cursor = url.searchParams.get('cursor');
+    return listVideos(env, url.searchParams.get('query'), cursor === null ? null : Number(cursor));
   }
+  if (url.pathname === '/videos/uploads') {
+    return request.method === 'POST' ? startUpload(request, env) : fail(405, 'method_not_allowed');
+  }
+  const id = Number(url.pathname.slice('/videos/'.length));
+  if (request.method === 'PATCH') return renameVideo(request, env, id);
+  if (request.method === 'DELETE') return deleteVideo(env, id);
+  return fail(405, 'method_not_allowed');
+}
+
+/**
+ * POST /videos/uploads returns a temporary link for uploading one file straight to B2,
+ * because a video is too large to pass through the Worker. Once it is uploaded, the
+ * app saves the returned `link` with POST /videos.
+ */
+async function startUpload(request: Request, env: Env): Promise<Response> {
+  const body = await request
+    .json<{ fileName?: unknown; size?: unknown; mimeType?: unknown } | null>()
+    .catch(() => null);
+  const fileExtension =
+    typeof body?.fileName === 'string' ? body.fileName.split('.').pop()?.toLowerCase() : undefined;
+  // Some phones give the name without its extension, so the file's type is the fallback.
+  const extension =
+    fileExtension && Object.hasOwn(VIDEO_TYPES, fileExtension)
+      ? fileExtension
+      : Object.keys(VIDEO_TYPES).find((key) => VIDEO_TYPES[key] === body?.mimeType);
+  if (!extension) return fail(400, 'unsupported_video');
+  const contentType = VIDEO_TYPES[extension];
+  const size = body?.size;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) {
+    return fail(400, 'invalid_file_size');
+  }
+  if (size > MAX_UPLOAD_BYTES) return fail(400, 'file_too_large');
+  if (!isB2Configured(env)) return fail(503, 'storage_not_configured');
+
+  // A random name, so an upload can never replace another video.
+  const key = `uploads/${crypto.randomUUID()}.${extension}`;
+  const uploadUrl = await signUpload(env as Required<Env>, key, UPLOAD_LINK_SECONDS);
+  return json({ uploadUrl, contentType, link: linkForKey(env, key) }, 201);
+}
+
+/** PATCH /videos/:id changes the name. */
+async function renameVideo(request: Request, env: Env, id: number): Promise<Response> {
+  const body = await request.json<{ name?: unknown } | null>().catch(() => null);
+  const name = parseVideoName(body?.name);
+  if (name instanceof Response) return name;
+  const video = await env.DB.prepare('UPDATE videos SET name = ? WHERE id = ? RETURNING id, name')
+    .bind(name, id)
+    .first<{ id: number; name: string }>();
+  return video ? json({ video }) : fail(404, 'video_not_found');
+}
+
+/** DELETE /videos/:id removes the video and its file in the bucket. */
+async function deleteVideo(env: Env, id: number): Promise<Response> {
+  const video = await env.DB.prepare('SELECT link FROM videos WHERE id = ?')
+    .bind(id)
+    .first<{ link: string }>();
+  if (!video) return fail(404, 'video_not_found');
+
+  const key = objectKeyFromLink(video.link, env);
+  if (key && !(await isFileUsedElsewhere(env, key, id))) {
+    if (!isB2Configured(env)) return fail(503, 'storage_not_configured');
+    // The file goes first: if this fails, the video stays listed and can be deleted again.
+    const failure = await deleteFromB2(env as Required<Env>, key);
+    if (failure !== null) {
+      console.error('Storage delete error', failure);
+      return failure === 401 || failure === 403
+        ? fail(502, 'storage_denied')
+        : fail(502, 'storage_error');
+    }
+  }
+  await env.DB.prepare('DELETE FROM videos WHERE id = ?').bind(id).run();
+  return json({ id });
+}
+
+/** The same file can be added twice, possibly with differently written links. */
+async function isFileUsedElsewhere(env: Env, key: string, id: number): Promise<boolean> {
+  const { results } = await env.DB.prepare('SELECT link FROM videos WHERE id != ?')
+    .bind(id)
+    .all<{ link: string }>();
+  return results.some(({ link }) => objectKeyFromLink(link, env) === key);
+}
+
+/** POST /videos saves a video's name and link. */
+async function addVideo(request: Request, env: Env): Promise<Response> {
+  const body = await request.json<{ name?: unknown; link?: unknown } | null>().catch(() => null);
+  const name = parseVideoName(body?.name);
+  if (name instanceof Response) return name;
+  const link = typeof body?.link === 'string' ? body.link.trim() : '';
   if (!isWebLink(link)) return fail(400, 'invalid_link');
 
   const video = await env.DB.prepare(
@@ -360,9 +477,10 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/videos/search') return searchVideos(request, env);
   const stream = url.pathname.match(/^\/videos\/([1-9]\d{0,15})\/stream$/);
   if (stream) return streamVideo(request, env, Number(stream[1]));
-  if (url.pathname !== '/users' && url.pathname !== '/videos') return fail(404, 'not_found');
+  const isVideos = /^\/videos(\/uploads|\/[1-9]\d{0,15})?$/.test(url.pathname);
+  if (url.pathname !== '/users' && !isVideos) return fail(404, 'not_found');
   if (!(await isAuthorized(request, env))) return fail(401, 'invalid_admin_key');
-  if (url.pathname === '/videos') return addVideo(request, env);
+  if (isVideos) return handleVideos(request, env, url);
 
   let rawEmail: unknown = url.searchParams.get('email');
   if (request.method === 'POST') {

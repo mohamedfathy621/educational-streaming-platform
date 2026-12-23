@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,10 +21,32 @@ const FILES = new Map([
   ['test-bucket/فيلم.mp4', FILE],
 ]);
 const storageRequests = [];
-const storage = createServer((req, res) => {
-  const key = decodeURIComponent(new URL(req.url, 'http://x').pathname.slice(1));
-  storageRequests.push({ method: req.method, key, headers: req.headers });
+// Stored versions, newest first, for files that can be uploaded and deleted.
+const VERSIONS = new Map();
+const storage = createServer(async (req, res) => {
+  const { pathname, searchParams } = new URL(req.url, 'http://x');
+  const key = decodeURIComponent(pathname.slice(1));
+  const versionId = searchParams.get('versionId');
+  storageRequests.push({ method: req.method, key, headers: req.headers, versionId });
   if (key === 'test-bucket/forbidden.mp4') return res.writeHead(403).end('<Error/>');
+  if (req.method === 'PUT') {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (!hasValidUploadSignature(req)) return res.writeHead(403).end('<Error/>');
+    FILES.set(key, Buffer.concat(chunks));
+    VERSIONS.set(key, ['v1']);
+    return res.writeHead(200).end();
+  }
+  const versions = VERSIONS.get(key);
+  if (req.method === 'DELETE') {
+    if (key.endsWith('read-only.mp4')) return res.writeHead(403).end('<Error/>');
+    // Like B2: without a version id the file would only be hidden, so count that as a failure.
+    if (!versionId || !versions?.includes(versionId)) return res.writeHead(400).end('<Error/>');
+    versions.splice(versions.indexOf(versionId), 1);
+    if (versions.length === 0) FILES.delete(key);
+    return res.writeHead(204).end();
+  }
+  if (versions?.length) res.setHeader('x-amz-version-id', versions[0]);
   const file = FILES.get(key);
   if (!file) return res.writeHead(404).end('<Error/>');
   const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -38,6 +61,32 @@ const storage = createServer((req, res) => {
   });
   res.end(req.method === 'HEAD' ? undefined : file.subarray(start, end + 1));
 });
+
+/** Checks a presigned URL the way S3 does, independently of the library the Worker uses. */
+function hasValidUploadSignature(req) {
+  const url = new URL(req.url, 'http://x');
+  const given = url.searchParams.get('X-Amz-Signature');
+  url.searchParams.delete('X-Amz-Signature');
+  const query = [...url.searchParams]
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .sort()
+    .join('&');
+  const canonical = `PUT\n${url.pathname}\n${query}\nhost:${req.headers.host}\n\nhost\nUNSIGNED-PAYLOAD`;
+  const scope = url.searchParams.get('X-Amz-Credential')?.split('/').slice(1).join('/') ?? '';
+  const [date, region, service] = scope.split('/');
+  const hmac = (key, text) => createHmac('sha256', key).update(text).digest();
+  const signingKey = [region, service, 'aws4_request'].reduce(
+    hmac,
+    hmac('AWS4test-application-key', date ?? ''),
+  );
+  const toSign = [
+    'AWS4-HMAC-SHA256',
+    url.searchParams.get('X-Amz-Date'),
+    scope,
+    createHash('sha256').update(canonical).digest('hex'),
+  ].join('\n');
+  return given === createHmac('sha256', signingKey).update(toSign).digest('hex');
+}
 
 const start = (ADMIN_KEY, storageVars = {}) =>
   unstable_dev('src/index.ts', {
@@ -196,14 +245,16 @@ test('login rejects unknown emails and incomplete requests', async () => {
   assert.equal((await login(null)).status, 400);
 });
 
-async function addVideo(body, key = KEY) {
-  const response = await worker.fetch('/videos', {
-    method: 'POST',
+async function admin(method, path, body, key = KEY) {
+  const response = await worker.fetch(path, {
+    method,
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: response.status, body: await response.json() };
 }
+
+const addVideo = (body, key) => admin('POST', '/videos', body, key);
 
 test('adds a video', async () => {
   const link = 'https://example.com/videos/intro.mp4?quality=hd';
@@ -237,11 +288,10 @@ test('rejects invalid videos', async () => {
   }
 });
 
-test('adding a video needs the admin key and POST', async () => {
+test('adding a video needs the admin key and a supported method', async () => {
   const video = { name: 'A', link: 'https://example.com/a.mp4' };
   assert.equal((await addVideo(video, 'wrong')).status, 401);
-  const get = await worker.fetch('/videos', { headers: { Authorization: `Bearer ${KEY}` } });
-  assert.equal(get.status, 405);
+  assert.equal((await admin('PUT', '/videos')).status, 405);
 });
 
 async function viewer(email) {
@@ -425,6 +475,129 @@ test('reports videos that cannot be streamed', async () => {
   const forbidden = 'https://f003.backblazeb2.com/file/test-bucket/forbidden.mp4';
   assert.equal(await status(await videoWithLink(forbidden)), 502);
   assert.equal(await status(1, 'POST'), 405);
+});
+
+test('uploads straight to storage, then plays and deletes the file', async () => {
+  const session = await viewer('uploads@example.com');
+  const begun = await admin('POST', '/videos/uploads', { fileName: 'درس 1.MP4', size: 1000 });
+  assert.equal(begun.status, 201);
+  const { uploadUrl, contentType, link } = begun.body;
+  assert.equal(contentType, 'video/mp4');
+  assert.match(link, /\/test-bucket\/uploads\/[0-9a-f-]{36}\.mp4$/);
+  assert.equal(new URL(uploadUrl).searchParams.get('X-Amz-Expires'), '3600');
+  assert.ok(!uploadUrl.includes('test-application-key'));
+
+  const put = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    body: FILE,
+  });
+  assert.equal(put.status, 200);
+  // The link is only good for that one file.
+  const other = await fetch(uploadUrl.replace('/uploads/', '/other/'), {
+    method: 'PUT',
+    body: FILE,
+  });
+  assert.equal(other.status, 403);
+
+  const { id } = (await addVideo({ name: 'Uploaded', link })).body.video;
+  const played = await stream(id, session);
+  assert.equal(played.status, 200);
+  assert.deepEqual(Buffer.from(await played.arrayBuffer()), FILE);
+
+  const key = decodeURIComponent(new URL(link).pathname.slice(1));
+  VERSIONS.set(key, ['v2', 'v1']); // An older version must not be left behind.
+  assert.deepEqual((await admin('DELETE', `/videos/${id}`)).body, { id });
+  assert.equal(FILES.has(key), false);
+  assert.equal((await stream(id, session)).status, 404);
+  assert.equal((await admin('DELETE', `/videos/${id}`)).body.code, 'video_not_found');
+});
+
+test('refuses uploads that are not a usable video file', async () => {
+  const code = async (body) => (await admin('POST', '/videos/uploads', body)).body.code;
+  for (const fileName of ['notes.pdf', 'video', 'a.constructor', '', undefined]) {
+    assert.equal(await code({ fileName, size: 10 }), 'unsupported_video', String(fileName));
+  }
+  for (const size of [0, -1, 1.5, '10', undefined]) {
+    assert.equal(await code({ fileName: 'a.mp4', size }), 'invalid_file_size', String(size));
+  }
+  assert.equal(await code({ fileName: 'a.mp4', size: 5_000_000_001 }), 'file_too_large');
+  assert.equal(await code(null), 'unsupported_video');
+});
+
+test('uses the file type when the name has no extension', async () => {
+  const start = (mimeType) =>
+    admin('POST', '/videos/uploads', { fileName: 'Lesson 1', size: 10, mimeType });
+  const { body } = await start('video/quicktime');
+  assert.equal(body.contentType, 'video/quicktime');
+  assert.match(body.link, /\.mov$/);
+  assert.equal((await start('video/avi')).body.code, 'unsupported_video');
+});
+
+test('renames a video', async () => {
+  const { id } = (await addVideo({ name: 'Old name', link: 'https://example.com/v' })).body.video;
+  const renamed = await admin('PATCH', `/videos/${id}`, { name: '  الاسم الجديد ' });
+  assert.deepEqual(renamed.body, { video: { id, name: 'الاسم الجديد' } });
+  assert.deepEqual(
+    names(await admin('GET', `/videos?query=${encodeURIComponent('الاسم الجديد')}`)),
+    ['الاسم الجديد'],
+  );
+  assert.equal((await admin('PATCH', `/videos/${id}`, { name: ' ' })).body.code, 'missing_name');
+  assert.equal(
+    (await admin('PATCH', `/videos/${id}`, { name: 'x'.repeat(201) })).body.code,
+    'name_too_long',
+  );
+  assert.equal(
+    (await admin('PATCH', '/videos/999999', { name: 'A' })).body.code,
+    'video_not_found',
+  );
+});
+
+test('deleting keeps what it should', async () => {
+  // Two entries for one file, with differently written links: the file goes with the last.
+  FILES.set('test-bucket/shared.mp4', FILE);
+  VERSIONS.set('test-bucket/shared.mp4', ['v1']);
+  const first = await videoWithLink('https://f003.backblazeb2.com/file/test-bucket/shared.mp4');
+  const second = await videoWithLink(
+    'https://s3.us-west-004.backblazeb2.com/test-bucket/shared.mp4',
+  );
+  assert.equal((await admin('DELETE', `/videos/${first}`)).status, 200);
+  assert.equal(FILES.has('test-bucket/shared.mp4'), true);
+  assert.equal((await admin('DELETE', `/videos/${second}`)).status, 200);
+  assert.equal(FILES.has('test-bucket/shared.mp4'), false);
+
+  // With a read-only key the file stays, so the video must stay listed too.
+  FILES.set('test-bucket/read-only.mp4', FILE);
+  VERSIONS.set('test-bucket/read-only.mp4', ['v1']);
+  const kept = await videoWithLink('https://f003.backblazeb2.com/file/test-bucket/read-only.mp4');
+  assert.equal((await admin('DELETE', `/videos/${kept}`)).body.code, 'storage_denied');
+  assert.equal((await admin('PATCH', `/videos/${kept}`, { name: 'Still here' })).status, 200);
+
+  // Files that are already gone, and links to other sites, are simply removed from the list.
+  const missing = await videoWithLink('https://f003.backblazeb2.com/file/test-bucket/gone.mp4');
+  assert.equal((await admin('DELETE', `/videos/${missing}`)).status, 200);
+  storageRequests.length = 0;
+  const elsewhere = await videoWithLink('https://example.com/a.mp4');
+  assert.equal((await admin('DELETE', `/videos/${elsewhere}`)).status, 200);
+  assert.equal(storageRequests.length, 0);
+});
+
+test('managing videos needs the admin key', async () => {
+  const id = await videoWithLink('https://example.com/guarded');
+  for (const [method, path] of [
+    ['GET', '/videos'],
+    ['POST', '/videos/uploads'],
+    ['PATCH', `/videos/${id}`],
+    ['DELETE', `/videos/${id}`],
+  ]) {
+    const body = method === 'GET' ? undefined : { name: 'x', fileName: 'a.mp4', size: 1 };
+    assert.equal((await admin(method, path, body, 'wrong')).status, 401, method + path);
+  }
+  const page = await admin('GET', '/videos');
+  assert.equal(page.body.videos.length, 20);
+  const next = await admin('GET', `/videos?cursor=${page.body.nextCursor}`);
+  assert.ok(next.body.videos[0].id < page.body.videos[19].id);
+  assert.equal((await admin('GET', '/videos?cursor=abc')).body.code, 'invalid_page');
 });
 
 test('every error has a code the apps can translate', async () => {
