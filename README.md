@@ -15,7 +15,8 @@ A private video platform for teaching. Students watch course videos in an Androi
 **Admin app**
 
 - Register students, each with a generated access code. Look up or delete a student by email.
-- Add videos by title and storage link.
+- Upload videos from the phone straight to storage, or add one by its storage link.
+- Search the video library, rename videos, and delete them along with their files.
 - Arabic or English, following the phone's language.
 
 ## Planned
@@ -30,7 +31,7 @@ Student app ──┐                                  ┌── Cloudflare D1 (
 Admin app ────┘                                  └── Backblaze B2 (private video files)
 ```
 
-- The apps talk only to the Worker. Neither app has storage or database credentials.
+- The apps talk to the Worker, and neither has storage or database credentials. The one exception is uploading: the Worker gives the admin app a temporary link for one file, and the app sends the file straight to B2.
 - The Worker checks each student's email, access code and phone on every request, including each part of a video as it streams.
 - Videos are served from a private B2 bucket through the Worker, so no shareable video link ever reaches a student.
 
@@ -103,7 +104,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 Then copy `packages/admin-app/.env.example` to `.env`, fill in the Worker URL and the same key, and rebuild the app.
 
-**Keep the admin APK private.** The key is compiled into it, so anyone who has the APK can look up codes by email, add and delete users, and add videos. If it leaks, set a new `ADMIN_KEY` and rebuild.
+**Keep the admin APK private.** The key is compiled into it, so anyone who has the APK can look up codes by email, add and delete users, and upload, rename and delete videos. If it leaks, set a new `ADMIN_KEY` and rebuild.
 
 For the user app, copy `packages/user-app/.env.example` to `.env` and fill in the Worker URL only. Never put the admin key there.
 
@@ -111,13 +112,17 @@ When the Worker changes, run `npm run db:migrate:remote` and then `npm run deplo
 
 ### Video storage (Backblaze B2)
 
-Videos live in a **private** B2 bucket. The app never gets a storage link: it plays `/videos/:id/stream` from the Worker, which checks the user's login on every request and fetches the file from B2 with a read-only key.
+Videos live in a **private** B2 bucket. The app never gets a storage link: it plays `/videos/:id/stream` from the Worker, which checks the user's login on every request and fetches the file from B2.
 
-1. In Backblaze, open **Application Keys**, choose **Add a New Application Key**, allow access to your bucket only, and choose **Read Only**. Copy the **keyID** and **applicationKey**; the second one is shown only once.
+1. In Backblaze, open **Application Keys**, choose **Add a New Application Key**, allow access to your bucket only, and choose **Read and Write** (uploading and deleting need Write). Copy the **keyID** and **applicationKey**; the second one is shown only once.
 2. In `packages/worker/wrangler.toml`, set `B2_BUCKET` to the bucket name and `B2_S3_ENDPOINT` to the bucket's **Endpoint** with `https://` in front, for example `https://s3.us-west-004.backblazeb2.com`.
 3. From `packages/worker`, run `npx wrangler secret put B2_KEY_ID` and `npx wrangler secret put B2_APPLICATION_KEY`, then `npm run deploy`.
 
-To add a video, upload it to the bucket, copy its **Friendly URL** or **S3 URL** from the file's details in Backblaze, and paste that as the video link in the admin panel.
+To add a video, open **Videos** in the admin panel, choose a file and upload it. It can be MP4, M4V, MOV, WebM or MKV, up to 5 GB. Keep the app open until the upload finishes; an interrupted upload starts again from the beginning.
+
+For a file that is already in the bucket, choose **Paste a link** and paste its **Friendly URL** or **S3 URL** from the file's details in Backblaze.
+
+Deleting a video in the admin panel also permanently deletes its file from the bucket, unless another video uses the same file.
 
 Upload MP4 files (H.264 video, AAC audio) saved with "fast start" (HandBrake calls it "Web Optimized"). B2 serves the file as it is, so other formats may not play, and files without fast start are slow to start and seek.
 
@@ -141,6 +146,10 @@ Every `/users` and `/videos` request needs `Authorization: Bearer <ADMIN_KEY>`.
 | `GET /users?email=` | Returns the user and code. 404 if not found |
 | `DELETE /users?email=` | Removes the user. 404 if not found |
 | `POST /videos` with `{"name", "link"}` | Saves the video and returns it. The link must start with `http://` or `https://` |
+| `GET /videos?query=&cursor=` | Returns 20 videos, in the same form as `POST /videos/search` below |
+| `POST /videos/uploads` with `{"fileName", "size"}` and optional `mimeType` | Returns `{uploadUrl, contentType, link}`. `PUT` the file to `uploadUrl` within an hour, then save `link` with `POST /videos` |
+| `PATCH /videos/:id` with `{"name"}` | Renames the video. 404 if not found |
+| `DELETE /videos/:id` | Deletes the video and its file in the bucket. 404 if not found, 502 if B2 refuses, in which case the video stays |
 | `POST /login` with `{"email", "code", "deviceId"}` | No admin key. Links the phone on first login. 401 if the email or code is wrong, 403 if linked to another phone |
 | `POST /logout` with the same body | No admin key. Unlinks the phone if it is the linked one |
 | `GET /videos/:id/stream` with headers `X-User-Email`, `X-User-Code`, `X-Device-Id` | No admin key; needs a user logged in on that phone. Streams the file from B2 and supports `Range` for seeking. 422 if the link is not a file in the bucket, 503 until B2 is configured |
